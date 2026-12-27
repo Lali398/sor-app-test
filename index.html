@@ -1901,6 +1901,27 @@
         </div>
     </div>
 
+    <!-- GOOGLE BELÉPÉS MEGLÉVŐ JELSZAVAS FIÓKHOZ -->
+    <div class="modal-overlay" id="googleLinkModal">
+        <div class="modal-content">
+            <header class="modal-header">
+                <h3>Már van ilyen fiók 🔗</h3>
+                <button class="modal-close" onclick="closeGoogleLinkModal()" aria-label="Bezárás">&times;</button>
+            </header>
+            <div class="text-center">
+                <p class="tfa-text">Ezzel az e-mail-címmel már van jelszavas fiók. Add meg a jelszavát, és összekötjük a Google-fiókoddal. Erre csak egyszer van szükség.</p>
+                <form id="googleLinkForm">
+                    <div class="input-group">
+                        <input type="password" id="googleLinkPassword" required placeholder="A fiók jelszava" autocomplete="current-password">
+                    </div>
+                    <button type="submit" class="auth-btn">Összekötés és belépés</button>
+                </form>
+                <p class="tfa-text" style="margin-top: 20px;">Nem tudod a jelszót, vagy nem te regisztráltál?</p>
+                <button type="button" class="auth-btn btn-cancel" onclick="takeOverGoogleAccount(this)">Az e-mail-cím az enyém, átveszem</button>
+            </div>
+        </div>
+    </div>
+
     <!-- RECOVERY KÓD -->
 
     <div class="modal-overlay" id="recoveryCodeModal">
@@ -2576,8 +2597,8 @@
                 </div>
 
                 <div class="danger-input-container">
-                    <label>A megerősítéshez írd be: <b>KIKAPCSOL</b></label>
-                    <input type="text" id="disable2FAConfirmInput" placeholder="KIKAPCSOL" maxlength="10">
+                    <label>Írd be a Google Authenticator <b>6 jegyű kódját</b><br>(elveszett telefonnál a helyreállító kódodat):</label>
+                    <input type="text" id="disable2FACode" placeholder="000000" maxlength="20" autocomplete="one-time-code">
                 </div>
 
                 <div class="danger-actions">
