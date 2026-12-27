@@ -83,7 +83,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         if (!response.ok) {
             const body = await response.json().catch(() => ({}));
-            throw Object.assign(new Error(body.error || ''), { status: response.status });
+            throw Object.assign(new Error(body.error || ''), { status: response.status, details: body });
         }
         return response.json();
     }
@@ -554,6 +554,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     window.closeRecoveryModal = function () {
         closeModal('recoveryCodeModal');
+        if (userView.style.display !== 'none') return; // Google-fiók átvétele után már bent van
         setTimeout(() => loginCard.classList.add('active'), 300);
     };
 
@@ -603,13 +604,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const form = e.target;
         const newPassword = $('newPassword').value;
         if (newPassword !== $('newPasswordConfirm').value) return showError('Az új jelszavak nem egyeznek!');
-        if (newPassword.length < 6) {
-            return showError('Az új jelszónak legalább 6 karakter hosszúnak kell lennie.');
-        }
+        const brokenRule = PASSWORD_RULES.find(([isValid]) => !isValid(newPassword));
+        if (brokenRule) return showError(brokenRule[1]);
 
         const restore = showBusy(form.querySelector('.action-btn'), 'Mentés folyamatban');
         try {
-            await api('CHANGE_PASSWORD', { oldPassword: $('currentPassword').value, newPassword });
+            const result = await api('CHANGE_PASSWORD', { oldPassword: $('currentPassword').value, newPassword });
+            // A régi token a jelszócserével érvényét vesztette (a többi eszköz így kilép)
+            if (result.token) localStorage.setItem('userToken', result.token);
             showSuccess('Jelszó sikeresen módosítva!');
             form.reset();
         } catch (error) {
@@ -646,15 +648,61 @@ document.addEventListener('DOMContentLoaded', () => {
                 patchUserData({ isGoogleLinked: true });
                 updateSettingsUI();
             } else {
-                const result = await api('GOOGLE_LOGIN', { token: credential }, { auth: false });
-                completeLogin(result);
-                showSuccess(`Sikeres belépés Google-lel! Szia ${result.user.name}!`);
-                switchToUserView();
+                await loginWithGoogle({ token: credential });
             }
         } catch (error) {
+            if (error.details?.needsPassword) {
+                pendingGoogleToken = credential;
+                $('googleLinkPassword').value = '';
+                openModal('googleLinkModal', false);
+                return;
+            }
             showError(error.message || (isLoggedIn ? 'Hiba az összekötéskor' : 'Sikertelen Google belépés'));
         }
     }
+
+    async function loginWithGoogle(payload) {
+        const result = await api('GOOGLE_LOGIN', payload, { auth: false });
+        completeLogin(result);
+        closeGoogleLinkModal();
+        showSuccess(`Sikeres belépés Google-lel! Szia ${result.user.name}!`);
+        switchToUserView();
+        if (result.recoveryCode) {
+            // Átvett fiók: a régi helyreállító kód is megszűnt
+            $('newRecoveryCodeDisplay').textContent = result.recoveryCode;
+            openModal('recoveryCodeModal', false);
+        }
+    }
+
+    // Az e-mail-címhez már van fiók: jelszóval összeköthető, vagy a cím tulajdonosa átveheti
+    let pendingGoogleToken = '';
+
+    async function linkGoogleAtLogin(button, proof) {
+        const restore = showBusy(button, 'Belépés folyamatban');
+        try {
+            await loginWithGoogle({ token: pendingGoogleToken, ...proof });
+        } catch (error) {
+            showError(error.message || 'Sikertelen Google belépés');
+        } finally {
+            restore();
+        }
+    }
+
+    $('googleLinkForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        linkGoogleAtLogin(e.target.querySelector('.auth-btn'), { password: $('googleLinkPassword').value });
+    });
+
+    window.takeOverGoogleAccount = function (button) {
+        const question =
+            'Átveszed a fiókot? A régi jelszó és helyreállító kód megszűnik, és minden más eszköz kilép. Az adatok megmaradnak.';
+        if (confirm(question)) linkGoogleAtLogin(button, { takeOver: true });
+    };
+
+    window.closeGoogleLinkModal = function () {
+        pendingGoogleToken = '';
+        closeModal('googleLinkModal');
+    };
 
     window.unlinkGoogleAccount = async function () {
         if (!confirm('Biztosan meg akarod szüntetni a kapcsolatot a Google fiókoddal?')) return;
@@ -714,22 +762,24 @@ document.addEventListener('DOMContentLoaded', () => {
         $('setup2FACode').value = '';
     };
 
-    const isDisable2FAConfirmed = (value) => value.toUpperCase() === 'KIKAPCSOL';
+    // 6 jegyű 2FA kód vagy a hosszabb helyreállító kód
+    const isDisable2FAConfirmed = (value) => value.trim().length >= 6;
 
     window.openDisable2FAModal = function () {
-        requireTypedConfirmation($('disable2FAConfirmInput'), $('finalDisable2FABtn'), isDisable2FAConfirmed);
+        requireTypedConfirmation($('disable2FACode'), $('finalDisable2FABtn'), isDisable2FAConfirmed);
         openModal('disable2FAModal');
     };
     window.closeDisable2FAModal = () => closeModal('disable2FAModal');
 
     window.confirmDisable2FA = async function () {
-        if (!isDisable2FAConfirmed($('disable2FAConfirmInput').value)) return;
+        const code = $('disable2FACode').value;
+        if (!isDisable2FAConfirmed(code)) return;
         const btn = $('finalDisable2FABtn');
         const originalText = btn.textContent;
         btn.textContent = 'Kikapcsolás...';
         btn.disabled = true;
         try {
-            await api('MANAGE_2FA', { subAction: 'DISABLE' });
+            await api('MANAGE_2FA', { subAction: 'DISABLE', code });
             showSuccess('2FA sikeresen kikapcsolva! 🔓');
             closeDisable2FAModal();
             user2FAToggle.checked = false;
@@ -3573,32 +3623,33 @@ document.addEventListener('DOMContentLoaded', () => {
             ? isUnlocked(currentUserBeers, currentUserDrinks)
             : progress(currentUserBeers, currentUserDrinks) >= target;
 
+    // Az eredményeket a szerver számolja és tárolja. A helyi számítás csak azt dönti el, érdemes-e szólni neki.
     async function checkAchievements() {
-        const userData = getUserData();
-        if (!userData) return;
-        const unlocked = userData.achievements?.unlocked || [];
-        const unlockedIds = new Set(unlocked.map(({ id }) => id));
-        const fresh = ACHIEVEMENTS.filter((achi) => !unlockedIds.has(achi.id) && isAchievementReached(achi));
-        if (fresh.length === 0) return;
+        const getUnlockedIds = () => new Set((getUserData()?.achievements?.unlocked || []).map(({ id }) => id));
+        if (!getUserData()) return;
+        const unlockedIds = getUnlockedIds();
+        if (!ACHIEVEMENTS.some((achi) => !unlockedIds.has(achi.id) && isAchievementReached(achi))) return;
 
-        const date = new Date().toLocaleDateString('hu-HU');
-        const achievements = {
-            ...userData.achievements,
-            unlocked: [...unlocked, ...fresh.map(({ id }) => ({ id, date }))]
-        };
-        patchUserData({ achievements });
-        fresh.forEach(showAchievementToast);
-        await saveAchievementsToCloud(achievements, userData.badge);
-    }
-
-    async function saveAchievementsToCloud(achievements, badge) {
         try {
-            await api('UPDATE_ACHIEVEMENTS', { achievements, badge: badge || '' });
+            const { achievements } = await api('UPDATE_ACHIEVEMENTS');
+            const knownIds = getUnlockedIds();
+            const newIds = new Set(achievements.unlocked.map(({ id }) => id).filter((id) => !knownIds.has(id)));
+            patchUserData({ achievements });
+            ACHIEVEMENTS.filter(({ id }) => newIds.has(id)).forEach(showAchievementToast);
         } catch (error) {
             console.error('Hiba az eredmények mentésekor:', error);
         }
     }
-    window.saveAchievementsToCloud = saveAchievementsToCloud;
+
+    // A titkos eredményhez az easter_egg.js is ezt hívja
+    window.saveAchievementsToCloud = async function (achievements, badge) {
+        try {
+            const saved = await api('UPDATE_ACHIEVEMENTS', { achievements, badge });
+            patchUserData({ achievements: saved.achievements, badge: saved.badge });
+        } catch (error) {
+            console.error('Hiba az eredmények mentésekor:', error);
+        }
+    };
 
     function renderAchievements() {
         const { achievements, badge } = getUserData() || {};
@@ -3678,10 +3729,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     $('userBadgeSelector').addEventListener('change', async (e) => {
         const badge = e.target.value;
-        patchUserData({ badge });
+        try {
+            const saved = await api('UPDATE_ACHIEVEMENTS', { badge });
+            patchUserData({ achievements: saved.achievements, badge: saved.badge });
+            showSuccess('Rang sikeresen beállítva!');
+        } catch (error) {
+            handleApiError(error, 'Nem sikerült a rang mentése.');
+        }
         updateHeaderBadge();
-        await saveAchievementsToCloud(getUserData()?.achievements, badge);
-        showSuccess('Rang sikeresen beállítva!');
+        renderAchievements();
     });
 
     function showAchievementToast({ icon, title, desc }) {
