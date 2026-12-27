@@ -332,6 +332,7 @@ function requireStrongPassword(password) {
     }
 }
 const hash = (secret) => bcrypt.hash(secret, 10);
+const unusablePassword = () => crypto.randomBytes(24).toString('base64'); // csak Google-lel használt fiókhoz
 const matchesHash = async (secret, storedHash) =>
     typeof secret === 'string' && Boolean(storedHash) && bcrypt.compare(secret, storedHash);
 
@@ -379,7 +380,17 @@ function readToken(token) {
     }
 }
 
-const createSession = (row) => signToken({ email: row[USER.email], name: row[USER.name] }, SESSION_LENGTH);
+// A jelszó ujjlenyomata a munkamenetben: jelszócsere után a korábbi belépések maguktól érvénytelenek
+const passwordVersion = (passwordHash) =>
+    crypto
+        .createHmac('sha256', process.env.JWT_SECRET)
+        .update(`jelszó:${passwordHash ?? ''}`)
+        .digest('base64url')
+        .slice(0, 12);
+const createSession = (row) => {
+    const session = { email: row[USER.email], name: row[USER.name], v: passwordVersion(row[USER.password]) };
+    return signToken(session, SESSION_LENGTH);
+};
 
 // A jelszó utáni, még 2FA-kódra váró belépés jegye. A kliens változatlanul visszaküldi (tempEmail),
 // munkamenetként viszont nem használható, mert nincs benne "email".
@@ -389,26 +400,37 @@ const create2FATicket = (email) => signToken({ pending2FA: email }, '5m');
 let accounts = { loadedAt: 0 };
 
 function loadAccounts() {
-    const rows = readSheets([SHEET.users, 'B:B'], [SHEET.users, 'N:N']).then(
-        ([emails, banned]) => new Map(emails.map(([email], i) => [email, isTrue(banned[i]?.[0])]))
+    const rows = readSheets([SHEET.users, 'B:C'], [SHEET.users, 'N:N']).then(
+        ([users, banned]) =>
+            new Map(
+                users.map(([email, passwordHash], i) => [
+                    email,
+                    { isBanned: isTrue(banned[i]?.[0]), version: passwordVersion(passwordHash) }
+                ])
+            )
     );
     accounts = { loadedAt: Date.now(), rows };
     rows.catch(() => (accounts = { loadedAt: 0 }));
     return rows;
 }
 
-async function requireActiveAccount(email) {
+async function requireActiveAccount({ email, v }) {
+    // A "v" nélküli token még a frissítés előtti, legfeljebb egy napig él
+    const isValid = (account) => account && !account.isBanned && (!v || v === account.version);
     const isFresh = Date.now() - accounts.loadedAt < MINUTE;
-    let isBanned = isFresh ? (await accounts.rows).get(email) : undefined;
-    if (isBanned !== false) isBanned = (await loadAccounts()).get(email); // elutasítás előtt mindig friss adat
-    if (isBanned === undefined) fail(401, 'Ez a fiók már nem létezik.');
-    if (isBanned) fail(403, BANNED_MESSAGE);
+    if (isFresh && isValid((await accounts.rows).get(email))) return;
+
+    const account = (await loadAccounts()).get(email); // elutasítás előtt mindig friss adat
+    if (isValid(account)) return;
+    if (!account) fail(401, 'Ez a fiók már nem létezik.');
+    if (account.isBanned) fail(403, BANNED_MESSAGE);
+    fail(401, 'A jelszavad megváltozott, kérlek jelentkezz be újra.');
 }
 
 async function requireUser(req) {
     const user = readToken(req.headers.authorization?.replace(/^Bearer /, ''));
     if (!user?.email) fail(401, 'A munkameneted lejárt, kérlek jelentkezz be újra.');
-    if (!user.isAdmin) await requireActiveAccount(user.email);
+    if (!user.isAdmin) await requireActiveAccount(user);
     return user;
 }
 
@@ -674,30 +696,62 @@ const publicActions = {
         }
         clearAttempts();
         await updateUser(index, USER.password, await hash(newPassword));
+        accounts = { loadedAt: 0 };
         return { message: 'Jelszó sikeresen megváltoztatva! Most már beléphetsz.' };
     },
 
-    // Google belépés: az összekötött fiókba, ennek hiányában az azonos e-mail-címűbe, különben új fiók
-    async GOOGLE_LOGIN({ token }) {
+    // Google belépés: az összekötött fiókba, ennek hiányában új fiókba.
+    // Ha az e-mail-címmel már van fiók, de nincs ehhez a Google-fiókhoz kötve, bárki regisztrálhatta. Ezért az első
+    // összekötéshez kell a jelszava, vagy a cím igazolt tulajdonosa átveszi: ekkor a régi jelszó és belépés megszűnik.
+    async GOOGLE_LOGIN({ token, password, takeOver }, ip) {
         const { googleId, email, name } = await verifyGoogleToken(token);
         const rows = await readUsers();
         const linkedIndex = rows.findIndex((row) => row[USER.googleId] === googleId);
         const index = linkedIndex >= 0 ? linkedIndex : findUserIndex(rows, email);
 
         if (index === -1) {
-            const password = crypto.randomBytes(24).toString('base64'); // jelszóval nem lehet belépni
-            const { row } = await createUser({ name, email, password, googleId });
+            const { row } = await createUser({ name, email, password: unusablePassword(), googleId });
             return { ...loginResponse(row), isNewUser: true };
         }
 
         const row = rows[index];
         if (isTrue(row[USER.banned])) fail(403, BANNED_MESSAGE);
-        const storedId = row[USER.googleId];
-        if (!storedId || isTruncatedId(storedId, googleId)) {
-            await updateUser(index, USER.googleId, text(googleId));
-            row[USER.googleId] = googleId;
+        if (linkedIndex >= 0) return { ...loginResponse(row), isNewUser: false };
+
+        let recoveryCode;
+        if (!isTruncatedId(row[USER.googleId], googleId)) {
+            if (isTrue(row[USER.twoFactorEnabled])) {
+                fail(
+                    403,
+                    'Ezt a fiókot kétlépcsős azonosítás védi. Lépj be a jelszavaddal, majd kösd össze a Google-fiókod a beállításokban!'
+                );
+            }
+            if (takeOver === true) {
+                recoveryCode = newRecoveryCode();
+                const hashes = await Promise.all([hash(unusablePassword()), hash(recoveryCode)]);
+                [row[USER.password], row[USER.recoveryCode]] = hashes;
+            } else if (password) {
+                const clearAttempts = limitAttempts('login', `${ip} ${normalizeEmail(email)}`, 10);
+                if (!(await matchesHash(password, row[USER.password]))) fail(401, 'Hibás jelszó.');
+                clearAttempts();
+            } else {
+                fail(
+                    409,
+                    'Ezzel az e-mail-címmel már van jelszavas fiók. Lépj be a jelszavaddal, majd kösd össze a Google-fiókod a beállításokban!',
+                    { needsPassword: true }
+                );
+            }
         }
-        return { ...loginResponse(row), isNewUser: false };
+        row[USER.googleId] = googleId;
+        const cell = (column, value) => ({ sheet: SHEET.users, index, column, values: [value] });
+        await writeCells(
+            cell(USER.googleId, text(googleId)),
+            ...(recoveryCode
+                ? [cell(USER.password, row[USER.password]), cell(USER.recoveryCode, row[USER.recoveryCode])]
+                : [])
+        );
+        if (recoveryCode) accounts = { loadedAt: 0 }; // a korábbi belépések azonnal megszűnnek
+        return { ...loginResponse(row), isNewUser: false, ...(recoveryCode && { recoveryCode }) };
     },
 
     async SUBMIT_SUPPORT_TICKET({ name, email, subject, message }, ip) {
@@ -969,6 +1023,46 @@ async function readBeerpong() {
 const isBeerpongRecord = (row, user, type, id) =>
     row[BEERPONG.email] === user.email && row[BEERPONG.type] === type && row[BEERPONG.id] === String(id);
 
+// --- Eredmények: a feltételek a kliens (js.js) ACHIEVEMENTS listájával egyeznek ---
+const SECRET_ACHIEVEMENT = 'easter_pince_titka';
+const SPIRITS = ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr'];
+
+// Rang → hány eredmény kell hozzá
+const BADGES = { Kezdő: 0, Lelkes: 5, Haladó: 10, Ínyenc: 20, Szakértő: 35, Mester: 50, Legenda: 75 };
+
+function getReachedAchievements(beers, drinks) {
+    const all = [...beers, ...drinks];
+    const some = (matches) => all.some(matches);
+    const beerTypes = (pattern) => beers.filter(({ type }) => pattern.test(type)).length;
+    const categories = (...names) => drinks.filter(({ category }) => names.includes(category)).length;
+    const average = all.reduce((sum, { avg }) => sum + avg, 0) / (all.length || 1);
+
+    const rules = {
+        ...Object.fromEntries([1, 5, 10, 25, 50, 100].map((count) => [`cnt_${count}`, beers.length >= count])),
+        ...Object.fromEntries([1, 10, 50].map((count) => [`drk_${count}`, drinks.length >= count])),
+        ...Object.fromEntries([10, 50, 200].map((count) => [`total_${count}`, all.length >= count])),
+        score_max: some(({ avg }) => avg >= 10),
+        score_min: some(({ avg }) => avg > 0 && avg < 2),
+        score_perf_look: some(({ look }) => look === 10),
+        score_perf_smell: some(({ smell }) => smell === 10),
+        score_perf_taste: some(({ taste }) => taste === 10),
+        avg_high: all.length > 5 && average > 8,
+        avg_low: all.length > 5 && average < 4,
+        precision: some(({ avg }) => avg % 1 !== 0),
+        type_ipa: beerTypes(/ipa/i) >= 3,
+        type_lager: beerTypes(/lager|pils/i) >= 5,
+        type_stout: beerTypes(/stout|porter|barna/i) >= 3,
+        type_fruit: beerTypes(/gyüm|meggy|málna/i) >= 3,
+        type_biza: beerTypes(/búza|wheat|weiss/i) >= 3,
+        cat_wine: categories('Bor') >= 3,
+        cat_spirit: categories(...SPIRITS) >= 5,
+        type_cocktail: categories('Koktél') >= 3,
+        type_champagne: categories('Pezsgő') >= 3,
+        type_alcohol_free: all.filter(({ type }) => type === 'Nem alkoholos').length >= 3
+    };
+    return Object.keys(rules).filter((id) => rules[id]);
+}
+
 const userActions = {
     // --- Fiók ---
     async REFRESH_USER_DATA(body, user) {
@@ -983,8 +1077,11 @@ const userActions = {
         const { index, row } = await getOwnAccount(user);
         if (!(await matchesHash(oldPassword, row[USER.password]))) fail(401, 'A jelenlegi jelszó hibás.');
         clearAttempts();
-        await updateUser(index, USER.password, await hash(newPassword));
-        return { message: 'Jelszó sikeresen módosítva!' };
+        row[USER.password] = await hash(newPassword);
+        await updateUser(index, USER.password, row[USER.password]);
+        accounts = { loadedAt: 0 };
+        // A többi eszköz kilép, ez a böngésző az új tokennel bejelentkezve marad
+        return { message: 'Jelszó sikeresen módosítva!', token: createSession(row) };
     },
 
     async MANAGE_2FA({ subAction, code, secret }, user) {
@@ -997,12 +1094,25 @@ const userActions = {
             if (!/^[A-Z2-7]{16,64}$/.test(secret) || !isValid2FACode(code, secret)) {
                 fail(400, 'Hibás kód! Próbáld újra.');
             }
-            const { index } = await getOwnAccount(user);
+            const { index, row } = await getOwnAccount(user);
+            if (isTrue(row[USER.twoFactorEnabled])) fail(409, 'A 2FA már be van kapcsolva. Előbb kapcsold ki!');
             await updateUser(index, USER.twoFactorSecret, text(encrypt2FASecret(secret)), 'TRUE');
             return { message: '2FA sikeresen bekapcsolva!' };
         }
         if (subAction === 'DISABLE') {
-            const { index } = await getOwnAccount(user);
+            const { index, row } = await getOwnAccount(user);
+            if (isTrue(row[USER.twoFactorEnabled])) {
+                // Elveszett telefon esetén a helyreállító kód is jó
+                const input = String(code ?? '').trim();
+                if (!input)
+                    fail(400, 'A kikapcsoláshoz add meg a 2FA kódot! (Ha nem látod a mezőt, frissítsd az oldalt.)');
+                const clearAttempts = limitAttempts('2fa-ki', user.email, 5);
+                const isValid =
+                    isValid2FACode(input, decrypt2FASecret(row[USER.twoFactorSecret])) ||
+                    (await matchesHash(input.toUpperCase(), row[USER.recoveryCode]));
+                if (!isValid) fail(400, 'Hibás kód! A 2FA bekapcsolva maradt.');
+                clearAttempts();
+            }
             await updateUser(index, USER.twoFactorSecret, '', 'FALSE');
             return { message: '2FA kikapcsolva.' };
         }
@@ -1033,18 +1143,37 @@ const userActions = {
         return { message: 'Beállítások mentve.' };
     },
 
+    // Az eredményeket a szerver számolja a felhasználó tételeiből; a kliens csak jelzi, hogy ideje ellenőrizni.
+    // Kivétel a titkos eredmény: azt a böngészőben lehet megfejteni, ezért csak a kliens tud róla.
     async UPDATE_ACHIEVEMENTS({ achievements, badge }, user) {
-        if (!Array.isArray(achievements?.unlocked)) fail(400, 'Hibás achievements formátum!');
-        const unlocked = new Map(
-            achievements.unlocked
-                .filter((item) => typeof item?.id === 'string')
-                .map(({ id, date }) => [id, { id, date: String(date ?? '') }])
+        const [users, beerRows, drinkRows] = await readSheets(
+            [SHEET.users, allColumns(USER)],
+            [SHEET.beers, allColumns(BEER)],
+            [SHEET.drinks, allColumns(DRINK)]
         );
-        const saved = { ...achievements, unlocked: [...unlocked.values()] };
-        const cells = [jsonText(saved, 2 * LONG_TEXT), text(badge, 50)];
-        const { index } = await getOwnAccount(user);
-        await updateUser(index, USER.achievements, ...cells);
-        return { message: 'Achievements sikeresen mentve!', achievements: saved, badge: badge || '' };
+        const index = users.findIndex((row) => row[USER.email] === user.email);
+        if (index === -1) fail(404, 'Felhasználó nem található.');
+        const row = users[index];
+        const own = (columns, rows) =>
+            rows.filter((item) => item[columns.email] === user.email).map((item) => toItem(columns, item));
+
+        const stored = readAchievements(row);
+        const earned = Array.isArray(stored?.unlocked) ? stored.unlocked : []; // ami egyszer megvan, törlés után is marad
+        const reached = getReachedAchievements(own(BEER, beerRows), own(DRINK, drinkRows));
+        const claimed = Array.isArray(achievements?.unlocked) ? achievements.unlocked : [];
+        if (claimed.some((item) => item?.id === SECRET_ACHIEVEMENT)) reached.push(SECRET_ACHIEVEMENT);
+        const fresh = reached.filter((id) => !earned.some((item) => item.id === id));
+        const saved = { ...stored, unlocked: [...earned, ...fresh.map((id) => ({ id, date: localDate() }))] };
+
+        const storedBadge = row[USER.badge] || '';
+        const newBadge = String(badge ?? storedBadge);
+        const isReachedBadge = saved.unlocked.length >= BADGES[newBadge];
+        if (newBadge && newBadge !== storedBadge && !isReachedBadge) fail(403, 'Ezt a rangot még nem érted el!');
+
+        if (fresh.length > 0 || newBadge !== storedBadge) {
+            await updateUser(index, USER.achievements, jsonText(saved, 2 * LONG_TEXT), text(newBadge, 50));
+        }
+        return { message: 'Achievements sikeresen mentve!', achievements: saved, badge: newBadge };
     },
 
     // Minden munkalap egyetlen, oszthatatlan művelettel tisztul: félig törölt fiók nem maradhat
