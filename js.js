@@ -26,6 +26,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const itemName = (item) => item.beerName || item.drinkName;
     const itemAbv = (item) => toNumber(item.beerPercentage || item.drinkPercentage);
     const formatDate = (date, fallback) => (date ? new Date(date).toLocaleDateString('hu-HU') : fallback);
+    // Szám magyarosan, tizedesvesszővel; digits nélkül annyi jeggyel, ahogy rögzítették
+    const formatNumber = (value, digits) =>
+        String(digits === undefined ? (value ?? 0) : toNumber(value).toFixed(digits)).replace('.', ',');
     const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
     const pad2 = (number) => String(number).padStart(2, '0');
 
@@ -100,19 +103,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Értesítések ---
-    const TOAST_COLORS = { success: '#27ae60', error: '#e74c3c', info: '#667eea' };
+    const TOAST_ICONS = { success: 'check', error: 'warn', info: 'beer' };
 
-    function showNotification(message, type = 'info') {
+    function showToast(content, { type = 'info', duration = 3500 } = {}) {
         const toast = document.createElement('div');
-        toast.className = 'theme-toast';
-        toast.style.backgroundColor = TOAST_COLORS[type];
-        toast.textContent = message;
-        document.body.appendChild(toast);
+        toast.className = `toast ${type}`;
+        toast.innerHTML = content;
+        $('toasts').appendChild(toast);
 
         setTimeout(() => {
             toast.classList.add('hiding');
             setTimeout(() => toast.remove(), 300);
-        }, 3000);
+        }, duration);
+        return toast;
+    }
+    window.showToast = (message, { type = 'info' } = {}) => showNotification(message, type); // az offline.js is ezt használja
+    function showNotification(message, type = 'info') {
+        showToast(`${SorUi.icon(TOAST_ICONS[type])}<span>${escapeHtml(message)}</span>`, { type });
     }
     const showError = (message) => showNotification(message, 'error');
     const showSuccess = (message) => showNotification(message, 'success');
@@ -146,6 +153,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const modal = $(id);
         if (!modal) return;
         modal.classList.add('active');
+        const content = modal.querySelector('.modal-content');
+        content.scrollTop = 0;
+        content.tabIndex = -1;
+        content.focus({ preventScroll: true }); // billentyűzettel és képernyőolvasóval innen lehet továbblépni
         if (lockScroll) document.body.style.overflow = 'hidden';
     }
 
@@ -186,11 +197,6 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    if (typeof Chart !== 'undefined') {
-        Chart.defaults.color = '#e0e0e0';
-        Chart.defaults.borderColor = 'rgba(255, 255, 255, 0.2)';
-    }
-
     if (localStorage.getItem('ageVerified') !== 'true') openModal('ageVerificationModal');
 
     window.verifyAge = function (isOver18) {
@@ -205,7 +211,7 @@ document.addEventListener('DOMContentLoaded', () => {
             closeModal('ageVerificationModal');
             modal.style.opacity = '';
         }, 500);
-        showSuccess('Jó szórakozást! Fogyassz felelősséggel! 🍺');
+        showSuccess('Jó szórakozást! Fogyassz felelősséggel!');
     };
 
     const cookieToast = $('cookieToast');
@@ -220,22 +226,19 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => (cookieToast.style.display = 'none'), 500);
     };
 
-    window.togglePasswordVisibility = function (icon) {
-        const input = icon.closest('.input-group').querySelector('input');
+    window.togglePasswordVisibility = function (button) {
+        const input = button.closest('.input-group').querySelector('input');
         const show = input.type === 'password';
         input.type = show ? 'text' : 'password';
-        input.classList.toggle('password-visible', show);
-        icon.textContent = show ? '🙈' : '👁️';
+        button.innerHTML = SorUi.icon(show ? 'eye-off' : 'eye');
+        button.setAttribute('aria-label', show ? 'Jelszó elrejtése' : 'Jelszó mutatása');
     };
 
     // --- Söröskorsó kurzor ---
     const beerCursor = $('beerCursor');
     const cursor = { x: 0, y: 0, tilt: -15, framePending: false };
-    const CLICKABLE_SELECTOR = [
-        'button, a, input, select, textarea, label',
-        '.auth-btn, .admin-btn, .header-btn, .stat-tab-btn, .recap-btn, .suggestion-item',
-        '.switch-auth, .clear-search, .modal-close, .kpi-card, .chart-container'
-    ].join(',');
+    const CLICKABLE_SELECTOR =
+        'button, a, input, select, textarea, label, canvas, .suggestion-item, .sortable, .avatar';
 
     const isCursorActive = () => document.body.classList.contains('custom-cursor-active');
     const isHoveringClickable = () => document.body.classList.contains('hovering-clickable');
@@ -286,19 +289,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // --- Görgetés: kurzor dőlése + fejléc feltöltődése (képkockánként legfeljebb egyszer) ---
-    const stickyHeaders = document.querySelectorAll('.admin-header');
+    // --- Görgetés: lefelé haladva egyre jobban dől a korsó (képkockánként legfeljebb egyszer) ---
     let scrollFramePending = false;
 
     function applyScrollEffects() {
         scrollFramePending = false;
-
-        const headerFill = Math.min(window.scrollY / 300, 1);
-        stickyHeaders.forEach((header) => {
-            header.style.setProperty('--fill-percent', headerFill);
-            header.classList.toggle('filled', headerFill >= 1);
-        });
-
         if (!isCursorActive()) return;
         const scrollable = document.body.scrollHeight - window.innerHeight;
         const progress = scrollable > 0 ? Math.min(Math.max(window.scrollY / scrollable, 0), 1) : 0;
@@ -316,44 +311,14 @@ document.addEventListener('DOMContentLoaded', () => {
         { passive: true }
     );
 
-    // --- Kártyák beúszása görgetéskor ---
-    const revealObserver = new IntersectionObserver(
-        (entries) => {
-            entries.forEach((entry) => {
-                if (!entry.isIntersecting) return;
-                entry.target.classList.add('visible');
-                revealObserver.unobserve(entry.target);
-            });
-        },
-        { threshold: 0.1 }
-    );
-
-    function initScrollAnimation() {
-        document.querySelectorAll('.card, .stat-card, .kpi-card, .chart-container').forEach((el) => {
-            el.classList.add('reveal-on-scroll');
-            if (!el.classList.contains('visible')) revealObserver.observe(el);
-        });
-    }
-
-    // Oldalsáv valódi magassága (Windows tálca miatt); mobilon a CSS dönt
-    function fixSidebarHeight() {
-        const sidebar = document.querySelector('.dashboard-sidebar');
-        if (!sidebar) return;
-        const height = window.innerWidth <= 768 ? '' : `${window.innerHeight}px`;
-        sidebar.style.height = height;
-        sidebar.style.maxHeight = height;
-    }
-    window.addEventListener('load', fixSidebarHeight);
-    window.addEventListener('resize', fixSidebarHeight);
-
     // --- Internetkapcsolat ---
     window.addEventListener('offline', () => {
-        showError('Már nem vagy az internetre csatlakoztatva! (Offline mód)');
-        document.body.style.filter = 'grayscale(0.5)';
+        showError('Megszakadt az internet. Az app a mentett adatokkal működik tovább.');
+        document.documentElement.style.filter = 'grayscale(0.5)';
     });
     window.addEventListener('online', () => {
-        showSuccess('Újra online vagy! 🌐');
-        document.body.style.filter = '';
+        showSuccess('Újra online vagy!');
+        document.documentElement.style.filter = '';
         if (userView.style.display !== 'none') loadUserData();
     });
 
@@ -419,14 +384,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 setUserData({ name: 'Adminisztrátor', email: 'admin@sortablazat.hu', isAdmin: true });
             }
             pinInput.value = '';
-            showSuccess('Sikeres Admin belépés! 🔓');
+            showSuccess('Sikeres admin belépés!');
             setTimeout(() => {
                 closeModal('adminModal');
-                switchToAdminView();
-            }, 1000);
+                SorUi.wipe(switchToAdminView);
+            }, 600);
         } catch (error) {
             showError(error.message || 'Hibás PIN kód!');
-            pinInput.style.borderColor = '#ff4444';
+            pinInput.style.borderColor = 'var(--danger)';
             setTimeout(() => (pinInput.style.borderColor = ''), 500);
         } finally {
             setLoading(submitBtn, false);
@@ -454,7 +419,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             completeLogin(result);
             showSuccess(`Sikeres bejelentkezés, ${result.user.name}!`);
-            setTimeout(switchToUserView, 1000);
+            setTimeout(() => SorUi.wipe(switchToUserView), 400);
         } catch (error) {
             showError(error.message || 'Hibás e-mail cím vagy jelszó!');
         } finally {
@@ -479,7 +444,7 @@ document.addEventListener('DOMContentLoaded', () => {
             completeLogin(result);
             closeModal('login2FAModal');
             showSuccess('Sikeres belépés!');
-            switchToUserView();
+            SorUi.wipe(switchToUserView);
         } catch (error) {
             showError(error.message || 'Hibás kód!');
         } finally {
@@ -579,7 +544,7 @@ document.addEventListener('DOMContentLoaded', () => {
             $('forgotNewPasswordConfirm').value = '';
             return;
         }
-        if (newPassword.length < 8) return showError('Az új jelszó túl rövid (min. 8 karakter)!');
+        if (newPassword.length < 8) return showError('Az új jelszó túl rövid, legalább 8 karakter kell!');
 
         const restore = showBusy(form.querySelector('.auth-btn'), 'Mentés folyamatban');
         try {
@@ -665,13 +630,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const result = await api('GOOGLE_LOGIN', payload, { auth: false });
         completeLogin(result);
         closeGoogleLinkModal();
-        showSuccess(`Sikeres belépés Google-lel! Szia ${result.user.name}!`);
-        switchToUserView();
-        if (result.recoveryCode) {
+        showSuccess(`Sikeres belépés Google-lel! Szia, ${result.user.name}!`);
+        SorUi.wipe(() => {
+            switchToUserView();
+            if (!result.recoveryCode) return;
             // Átvett fiók: a régi helyreállító kód is megszűnt
             $('newRecoveryCodeDisplay').textContent = result.recoveryCode;
             openModal('recoveryCodeModal', false);
-        }
+        });
     }
 
     // Az e-mail-címhez már van fiók: jelszóval összeköthető, vagy a cím tulajdonosa átveheti
@@ -780,7 +746,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btn.disabled = true;
         try {
             await api('MANAGE_2FA', { subAction: 'DISABLE', code });
-            showSuccess('2FA sikeresen kikapcsolva! 🔓');
+            showSuccess('2FA sikeresen kikapcsolva!');
             closeDisable2FAModal();
             user2FAToggle.checked = false;
             patchUserData({ has2FA: false });
@@ -808,7 +774,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             await api('DELETE_USER');
             closeDeleteModal();
-            alert('A fiókodat és minden adatodat töröltük. Viszlát! 👋');
+            alert('A fiókodat és minden adatodat töröltük. Viszlát!');
             switchToGuestView();
         } catch (error) {
             showError(error.message || 'A fiók törlése nem sikerült.');
@@ -822,17 +788,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // NÉZETVÁLTÁS
     // ============================================================
 
-    const DEFAULT_BACKGROUND = 'linear-gradient(135deg, #1f005c 0%, #10002b 50%, #000 100%)';
-
     function showView(activeView) {
         [guestView, userView, adminView].forEach((view) => {
             view.style.display = view === activeView ? 'block' : 'none';
         });
-        $('guestSupportBtn').style.display = activeView === guestView ? 'block' : 'none';
-        document.body.classList.toggle('user-view-active', activeView === userView);
-        document.body.style.background = DEFAULT_BACKGROUND;
-        document.body.style.backgroundAttachment = 'fixed';
-        loadThemeFromStorage(); // a mentett téma felülírja az alap hátteret
+        window.scrollTo(0, 0);
     }
 
     function switchToGuestView() {
@@ -852,9 +812,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
         $('achievementsGrid').innerHTML = '';
         $('achievementProgressText').textContent = '';
-        Object.assign($('achievementProgressBar').style, { width: '0%', background: '#bdc3c7' });
+        $('achievementProgressBar').style.setProperty('--w', '0%');
         $('currentLevelDisplay').textContent = '-';
-        Object.assign($('currentLevelDisplay').style, { background: 'transparent', boxShadow: 'none' });
+        ['userBeerCards', 'userDrinkCards', 'statLead', 'statTypeBars', 'statSenses', 'consShelf'].forEach((id) => {
+            $(id).innerHTML = '';
+        });
         $('userWelcomeMessage').textContent = ''; // a rang jelvényt is eltávolítja
         $('liveSearchInput').value = '';
         hideSearchSuggestions();
@@ -871,8 +833,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         initViewSettings();
         updateSettingsUI();
-        fixSidebarHeight();
-        initScrollAnimation();
+        openTab(userView, 'user-beers-content');
+        if (navigator.onLine) {
+            ['userBeerCards', 'userDrinkCards'].forEach(
+                (id) => ($(id).innerHTML = '<div class="recap-spinner"></div>')
+            );
+        }
         loadDashboard();
 
         setTimeout(checkPolicyUpdate, 1000);
@@ -881,9 +847,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function switchToAdminView() {
         showView(adminView);
+        openTab(adminView, 'admin-dashboard-content');
         loadAdminData();
         updateSettingsUI();
     }
+
+    // Világos/sötét váltáskor a grafikonokat az új színekkel kell újrarajzolni
+    document.addEventListener('sorapp:mode', () => {
+        if ($('user-stats-content').classList.contains('active')) updateMyStatistics();
+        if (adminView.style.display === 'block') renderAdminCharts();
+        redrawRecapCharts();
+    });
 
     // A fülekhez tartozó adatokat csak megnyitáskor töltjük be
     const TAB_LOADERS = {
@@ -898,22 +872,45 @@ document.addEventListener('DOMContentLoaded', () => {
         'admin-beers-content': loadAdminData
     };
 
+    function openTab(view, paneId) {
+        view.querySelectorAll('.main-tab-pane').forEach((pane) => pane.classList.toggle('active', pane.id === paneId));
+        view.querySelectorAll('.nav-item').forEach((button) => {
+            const isActive = button.dataset.tabContent === paneId;
+            button.classList.toggle('active', isActive);
+            button.toggleAttribute('aria-current', isActive);
+            if (isActive) view.querySelector('.page-title').textContent = button.textContent.trim();
+        });
+        view.querySelectorAll('[data-tab-link]').forEach((button) => {
+            if (button.dataset.tabLink === paneId) button.setAttribute('aria-current', 'page');
+            else button.removeAttribute('aria-current');
+        });
+        view.classList.remove('menu-open');
+
+        if (view === userView) {
+            const isHome = paneId === 'user-beers-content';
+            $('userWelcomeMessage').hidden = !isHome; // a köszönés csak a Söreim oldal címe
+            view.querySelector('.page-title').hidden = isHome;
+            view.classList.toggle('dr', paneId === 'user-drinks-content'); // az italok saját színei
+        }
+        TAB_LOADERS[paneId]?.();
+    }
+
     function initTabs(view) {
-        const buttons = view.querySelectorAll('.main-tab-btn, .nav-item[data-tab-content]');
-        const panes = view.querySelectorAll('.main-tab-pane');
-        const mobileTitle = view.querySelector('.dashboard-topbar h3');
-
-        buttons.forEach((button) => {
+        view.querySelectorAll('.nav-item').forEach((button) => {
             button.addEventListener('click', () => {
-                const paneId = button.dataset.tabContent;
-                buttons.forEach((b) => b.classList.toggle('active', b === button));
-                panes.forEach((pane) => pane.classList.toggle('active', pane.id === paneId));
-
-                const label = button.querySelector('.label');
-                if (mobileTitle && label) mobileTitle.textContent = label.textContent;
-
-                TAB_LOADERS[paneId]?.();
+                openTab(view, button.dataset.tabContent);
+                window.scrollTo(0, 0);
             });
+        });
+        // Az alsó sáv ugyanazokat a gombokat nyomja meg, mint az oldalsó menü
+        view.querySelectorAll('[data-tab-link]').forEach((button) => {
+            button.addEventListener('click', () => {
+                view.querySelector(`.nav-item[data-tab-content="${button.dataset.tabLink}"]`).click();
+            });
+        });
+        view.querySelector('[data-menu-open]').addEventListener('click', () => view.classList.add('menu-open'));
+        view.querySelectorAll('[data-menu-close]').forEach((el) => {
+            el.addEventListener('click', () => view.classList.remove('menu-open'));
         });
     }
 
@@ -933,10 +930,12 @@ document.addEventListener('DOMContentLoaded', () => {
             addAction: 'ADD_USER_BEER',
             editAction: 'EDIT_USER_BEER',
             tableBody: $('userBeerTableBody'),
+            cards: $('userBeerCards'),
+            sortSelect: $('userBeerSort'),
             pane: $('user-beers-content'),
             colspan: 10,
-            emptyText: 'Még nem értékeltél egy sört sem (vagy nincs találat).',
-            limitText: 'sör. (Növeld a limitet a beállításokban az összes megtekintéséhez)',
+            emptyText: 'Még nem értékeltél egy sört sem. Koppints az Új gombra, és töltsd ki az elsőt.',
+            limitText: 'sör. A Beállításokban növelheted, mennyi látsszon egyszerre.',
             loadError: 'Nem sikerült betölteni a söreidet.',
             addError: 'Nem sikerült a sört hozzáadni.',
             getItems: () => currentUserBeers,
@@ -953,10 +952,12 @@ document.addEventListener('DOMContentLoaded', () => {
             addAction: 'ADD_USER_DRINK',
             editAction: 'EDIT_USER_DRINK',
             tableBody: $('userDrinkTableBody'),
+            cards: $('userDrinkCards'),
+            sortSelect: $('userDrinkSort'),
             pane: $('user-drinks-content'),
             colspan: 12,
-            emptyText: 'Még nem értékeltél egy italt sem.',
-            limitText: 'ital. (Növeld a limitet a beállításokban)',
+            emptyText: 'Még nem értékeltél egy italt sem. Koppints az Új gombra, és töltsd ki az elsőt.',
+            limitText: 'ital. A Beállításokban növelheted, mennyi látsszon egyszerre.',
             loadError: 'Nem sikerült betölteni az italaidat.',
             addError: 'Nem sikerült az italt hozzáadni.',
             getItems: () => currentUserDrinks,
@@ -978,12 +979,16 @@ document.addEventListener('DOMContentLoaded', () => {
         return values;
     }
 
+    // A frissen mentett tétel sorszáma: a listában kiemelve jelenik meg, és oda repül a pohár
+    const newestIndex = { beer: -1, drink: -1 };
+
     // Egy lista letöltése, kirajzolása és a fejléc számainak frissítése
-    async function fetchCollection(kind) {
+    async function fetchCollection(kind, { markNewest = false } = {}) {
         const collection = COLLECTIONS[kind];
         const items = await api(collection.loadAction);
         // originalIndex: a szerver ez alapján azonosítja a tételt rendezés és szűrés után is
         collection.setItems(items.map((item, originalIndex) => ({ ...item, originalIndex })));
+        if (markNewest) newestIndex[kind] = items.length - 1;
         renderSortedCollection(kind);
         updateHeaderStats(kind);
     }
@@ -1062,20 +1067,92 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // --- Új tétel hozzáadása ---
+    // --- Az értékelő űrlap pohara, csúszkái és típusgombjai ---
+    const scoreAverage = (values) => (toNumber(values.look) + toNumber(values.smell) + toNumber(values.taste)) / 3;
+
+    // Az űrlap minden változására együtt mozog a pohár; a visszaadott függvény kívülről is frissíti
+    function initRateForm(kind, prefix) {
+        const form = $(`${prefix}Form`) || $(`add${capitalize(kind)}Form`);
+        const modal = form.closest('.modal-content');
+        const typeField = $(`${prefix}${kind === 'beer' ? 'Type' : 'Category'}`);
+        const chips = [...modal.querySelectorAll('.chip')];
+        const fillGlass = SorUi.vessel(modal.querySelector('[data-vessel]'));
+        const syncSliders = [...modal.querySelectorAll('.score-row')].map(SorUi.initScoreRow);
+        const lookOfType = (type) => (kind === 'beer' ? SorUi.beerLook(type) : SorUi.drinkLook(type || 'Koktél'));
+
+        const refresh = () => {
+            const look = lookOfType(typeField.value);
+            const [lookScore, smell, taste] = ['Look', 'Smell', 'Taste'].map((field) => $(`${prefix}${field}`).value);
+            fillGlass(scoreAverage({ look: lookScore, smell, taste }), look);
+            modal.querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
+            chips.forEach((chip) => chip.setAttribute('aria-pressed', chip.dataset.value === typeField.value));
+        };
+        chips.forEach((chip) => {
+            const color = document.createElement('i');
+            color.style.setProperty('--c', SorUi.LOOKS[lookOfType(chip.dataset.value)].color);
+            chip.prepend(color);
+            chip.addEventListener('click', () => {
+                typeField.value = chip.dataset.value;
+                chip.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+                refresh();
+            });
+        });
+        form.addEventListener('input', refresh);
+        form.addEventListener('change', refresh);
+
+        const sync = () => {
+            syncSliders.forEach((syncSlider) => syncSlider());
+            refresh();
+        };
+        sync();
+        return sync;
+    }
+    const syncRateForm = {
+        beer: initRateForm('beer', 'beer'),
+        drink: initRateForm('drink', 'drink'),
+        editBeer: initRateForm('beer', 'editBeer'),
+        editDrink: initRateForm('drink', 'editDrink')
+    };
+
+    // --- Új tétel hozzáadása: mentés után a csapoló jelenet tölti ki az italt ---
+    async function celebrateNewItem(kind, values) {
+        const { label, nameField, cards, loadError } = COLLECTIONS[kind];
+        const loading = fetchCollection(kind, { markNewest: true }).catch((error) => handleApiError(error, loadError));
+        await SorUi.pour(
+            { name: values[nameField], avg: scoreAverage(values), look: SorUi.lookOf(values) },
+            {
+                // A jelenet takarásában a lista elejére lapozunk
+                land() {
+                    closeAddModal(kind);
+                    $(`user${capitalize(kind)}ClearSearch`).click();
+                    document.activeElement?.blur();
+                    openTab(userView, `user-${kind}s-content`);
+                    sortBy(kind, 'date', 'desc');
+                    window.scrollTo(0, 0);
+                },
+                target: () => cards.querySelector('.new .gl')
+            }
+        );
+        if (SorUi.prefersCalm()) showSuccess(`${label} sikeresen hozzáadva!`);
+        await loading;
+        newestIndex[kind] = -1;
+        await refreshDerivedData();
+        await refreshUserData();
+    }
+
     function initAddForm(kind) {
-        const { label, addAction, addError, reload } = COLLECTIONS[kind];
+        const { addAction, addError } = COLLECTIONS[kind];
         const form = $(`add${capitalize(kind)}Form`);
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
             if (!requireOnline()) return;
             const restore = showBusy(form.querySelector('.auth-btn'), 'Mentés folyamatban');
             try {
-                await api(addAction, readItemForm(kind, kind));
-                showSuccess(`${label} sikeresen hozzáadva!`);
+                const values = readItemForm(kind, kind);
+                await api(addAction, values);
                 form.reset();
-                closeAddModal(kind);
-                reload().then(refreshUserData);
+                syncRateForm[kind]();
+                celebrateNewItem(kind, values);
             } catch (error) {
                 handleApiError(error, addError);
             } finally {
@@ -1095,7 +1172,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const isScore = ['Percentage', 'Look', 'Smell', 'Taste'].includes(field);
             $(`${prefix}${field}`).value = item[apiFieldName(kind, field)] || (isScore ? 0 : '');
         });
-        openModal(`${prefix}Modal`, false);
+        syncRateForm[prefix]();
+        openModal(`${prefix}Modal`);
     }
 
     function closeEditModal(kind) {
@@ -1138,6 +1216,21 @@ document.addEventListener('DOMContentLoaded', () => {
     window.closeAddModal = (type) => closeModal(`add${capitalize(type)}Modal`);
 
     // --- Teljes adatlap ---
+    const viewGlass = {
+        beer: SorUi.vessel(document.querySelector('#viewBeerModal [data-vessel]')),
+        drink: SorUi.vessel(document.querySelector('#viewDrinkModal [data-vessel]'))
+    };
+    let viewedIndex = -1;
+
+    document.querySelectorAll('[data-view-action]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const { kind, viewAction } = button.dataset;
+            closeModal(`view${capitalize(kind)}Modal`);
+            if (viewAction === 'edit') openEditModal(kind, viewedIndex);
+            else window[`deleteUser${capitalize(kind)}`](viewedIndex);
+        });
+    });
+
     function openViewModal(kind, index) {
         const { nameField, percentageField, getItems } = COLLECTIONS[kind];
         const item = getItems()[index];
@@ -1148,16 +1241,26 @@ document.addEventListener('DOMContentLoaded', () => {
             Name: item[nameField],
             Type: item.type || 'N/A',
             Location: item.location || '-',
-            Percentage: item[percentageField] ? `${item[percentageField]}%` : '-',
+            Percentage: item[percentageField] ? `${formatNumber(item[percentageField])}%` : '-',
             Date: formatDate(item.date, '-'),
-            Look: item.look || 0,
-            Smell: item.smell || 0,
-            Taste: item.taste || 0,
-            Total: item.totalScore || 0,
-            Avg: toNumber(item.avg).toFixed(2)
+            Look: formatNumber(item.look || 0),
+            Smell: formatNumber(item.smell || 0),
+            Taste: formatNumber(item.taste || 0),
+            Total: formatNumber(item.totalScore || 0),
+            Avg: formatNumber(item.avg, 2)
         };
         if (kind === 'drink') texts.Category = item.category || 'N/A';
         Object.entries(texts).forEach(([field, text]) => ($(`${prefix}${field}`).textContent = text));
+
+        viewedIndex = index;
+        const look = SorUi.lookOf(item);
+        viewGlass[kind](toNumber(item.avg), look);
+        $(`${prefix}Modal`).querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
+        ['Look', 'Smell', 'Taste'].forEach((field) => {
+            const bar = $(`${prefix}${field}Bar`);
+            bar.style.setProperty('--w', `${toNumber(item[field.toLowerCase()]) * 10}%`);
+            bar.style.setProperty('--c', SorUi.tintOf(look));
+        });
 
         const notes = String(item.notes || '').trim();
         $(`${prefix}Notes`).innerHTML = escapeHtml(notes).replace(/\n/g, '<br>');
@@ -1179,7 +1282,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const [countId, avgId] =
             kind === 'beer' ? ['headerBeerCount', 'headerAvgScore'] : ['headerDrinkCount', 'headerDrinkAvgScore'];
         $(countId).textContent = items.length;
-        $(avgId).textContent = items.length ? averageOf(items).toFixed(2) : '0.0';
+        $(avgId).textContent = items.length ? formatNumber(averageOf(items), 2) : '0,0';
     }
 
     function updateStreakDisplay() {
@@ -1206,7 +1309,6 @@ document.addEventListener('DOMContentLoaded', () => {
     function setHeaderCollapsed(collapsed) {
         userHeader.classList.toggle('manual-collapsed', collapsed);
         headerToggleBtn.classList.toggle('rotated', collapsed);
-        document.body.classList.toggle('header-is-collapsed', collapsed);
         localStorage.setItem('headerCollapsedPreference', collapsed);
     }
 
@@ -1220,62 +1322,81 @@ document.addEventListener('DOMContentLoaded', () => {
     // SAJÁT LISTÁK: KIRAJZOLÁS, RENDEZÉS, KERESÉS
     // ============================================================
 
-    const ROW_CELLS = {
-        beer: (beer) => `
-            <td data-label="Sör neve" class="mobile-card-title">${escapeHtml(beer.beerName)}</td>
-            <td data-label="Főzési hely">${escapeHtml(beer.location)}</td>
-            <td data-label="Alkohol %">${escapeHtml(beer.beerPercentage || 0)}%</td>`,
-        drink: (drink) => `
-            <td data-label="Ital neve" class="mobile-card-title">${escapeHtml(drink.drinkName)}</td>
-            <td data-label="Kategória">${escapeHtml(drink.category)}</td>
-            <td data-label="Típus">${escapeHtml(drink.type)}</td>
-            <td data-label="Hely">${escapeHtml(drink.location)}</td>
-            <td data-label="Alkohol %">${drink.drinkPercentage ? `${escapeHtml(drink.drinkPercentage)}%` : '-'}</td>`
+    const actionButtons = (kind, { originalIndex }) => {
+        const Kind = capitalize(kind);
+        return `
+            <button type="button" class="icb view-btn" onclick="openView${Kind}Modal(${originalIndex})" title="Teljes adat" aria-label="Teljes adat">${SorUi.icon('eye')}</button>
+            <button type="button" class="icb edit-btn" onclick="openEdit${Kind}Modal(${originalIndex})" title="Szerkesztés" aria-label="Szerkesztés">${SorUi.icon('edit')}</button>
+            <button type="button" class="icb delete-btn-mini" onclick="deleteUser${Kind}(${originalIndex})" title="Törlés" aria-label="Törlés">${SorUi.icon('trash')}</button>`;
     };
 
     function rowHtml(kind, item) {
-        const Kind = capitalize(kind);
-        const average =
-            kind === 'beer'
-                ? toNumber(item.avg)
-                : (toNumber(item.look) + toNumber(item.smell) + toNumber(item.taste)) / 3;
+        const { nameField, percentageField } = COLLECTIONS[kind];
+        const drinkCells = `<td>${escapeHtml(item.category)}</td><td>${escapeHtml(item.type)}</td>`;
         return `
-            <tr>
-                <td data-label="Dátum">${formatDate(item.date, 'N/A')}</td>
-                ${ROW_CELLS[kind](item)}
-                <td data-label="Külalak">${escapeHtml(item.look || 0)}</td>
-                <td data-label="Illat">${escapeHtml(item.smell || 0)}</td>
-                <td data-label="Íz">${escapeHtml(item.taste || 0)}</td>
-                <td data-label="Összpontszám">${escapeHtml(item.totalScore || 0)}</td>
-                <td data-label="Átlag" class="average-cell">${average.toFixed(2)}</td>
-                <td data-label="Művelet" class="action-buttons-cell">
-                    <button class="view-btn" onclick="openView${Kind}Modal(${item.originalIndex})" title="Teljes adat">👁️</button>
-                    <button class="edit-btn" onclick="openEdit${Kind}Modal(${item.originalIndex})">✏️</button>
-                    <button class="delete-btn-mini" onclick="deleteUser${Kind}(${item.originalIndex})">🗑️</button>
-                </td>
+            <tr class="${item.originalIndex === newestIndex[kind] ? 'new' : ''}">
+                <td class="cell-nowrap">${formatDate(item.date, 'N/A')}</td>
+                <td class="cell-name">${escapeHtml(item[nameField])}</td>
+                ${kind === 'drink' ? drinkCells : ''}
+                <td>${escapeHtml(item.location)}</td>
+                <td>${item[percentageField] ? `${escapeHtml(formatNumber(item[percentageField]))}%` : '-'}</td>
+                <td>${escapeHtml(formatNumber(item.look || 0))}</td>
+                <td>${escapeHtml(formatNumber(item.smell || 0))}</td>
+                <td>${escapeHtml(formatNumber(item.taste || 0))}</td>
+                <td>${escapeHtml(formatNumber(item.totalScore || 0))}</td>
+                <td class="average-cell">${formatNumber(scoreAverage(item), 2)}</td>
+                <td class="action-buttons-cell">${actionButtons(kind, item)}</td>
             </tr>`;
     }
 
+    // Az egész kártya kattintható, és a teljes adatlapot nyitja meg
+    function cardHtml(kind, item) {
+        const { nameField, categoryField, percentageField } = COLLECTIONS[kind];
+        const look = SorUi.lookOf(item);
+        const average = scoreAverage(item);
+        const details = [
+            item[categoryField],
+            item[percentageField] ? `${formatNumber(item[percentageField])}%` : ''
+        ].filter(Boolean);
+        return `
+            <article class="brew ${item.originalIndex === newestIndex[kind] ? 'new' : ''}" style="--c: ${SorUi.tintOf(look)}">
+                <button type="button" class="view-btn" onclick="openView${capitalize(kind)}Modal(${item.originalIndex})">${escapeHtml(item[nameField])}</button>
+                <small>${escapeHtml(details.join(', '))}<br> ${escapeHtml(item.location || formatDate(item.date, ''))}</small>
+                <span class="num">${formatNumber(average, 1)}</span>
+                ${SorUi.glass(average, look)}
+            </article>`;
+    }
+
     function renderCollection(kind, items) {
-        const { tableBody, colspan, emptyText, limitText } = COLLECTIONS[kind];
-        if (items.length === 0) {
-            tableBody.innerHTML = `<tr><td colspan="${colspan}" class="no-results">${emptyText}</td></tr>`;
-            return;
-        }
+        const { tableBody, cards, colspan, emptyText, limitText, getItems } = COLLECTIONS[kind];
+        const isTable = getViewMode() === 'table';
         const limitSetting = localStorage.getItem('preferredListLimit') || '50';
         const limit = limitSetting === 'all' ? items.length : parseInt(limitSetting, 10);
+        const inTable = (className, text) => `<tr><td colspan="${colspan}" class="${className}">${text}</td></tr>`;
+        const inCards = (className, text) => `<p class="${className}">${text}</p>`;
+        const wrap = isTable ? inTable : inCards;
+
         let html = items
             .slice(0, limit)
-            .map((item) => rowHtml(kind, item))
+            .map((item) => (isTable ? rowHtml : cardHtml)(kind, item))
             .join('');
-        if (items.length > limit) {
-            html += `<tr><td colspan="${colspan}" class="list-limit-info">...és még ${items.length - limit} db ${limitText}</td></tr>`;
+        if (items.length === 0) {
+            html = wrap(
+                isTable ? 'no-results' : 'empty',
+                getItems().length ? 'Erre a keresésre nincs találat.' : emptyText
+            );
+        } else if (items.length > limit) {
+            html += wrap('list-limit-info', `...és még ${items.length - limit} db ${limitText}`);
         }
-        tableBody.innerHTML = html;
+        // Csak a látható nézetet rajzoljuk ki
+        tableBody.innerHTML = isTable ? html : '';
+        cards.innerHTML = isTable ? '' : html;
     }
 
     // --- Rendezés ---
-    const currentSort = { beer: null, drink: null }; // { column, direction, dataType }
+    // Alapból a legújabb van elöl
+    const NEWEST_FIRST = { column: 'date', direction: 'desc', dataType: 'date' };
+    const currentSort = { beer: NEWEST_FIRST, drink: NEWEST_FIRST };
 
     const SORT_VALUE = {
         number: toNumber,
@@ -1285,13 +1406,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function sortItems(kind, items) {
         const sort = currentSort[kind];
-        if (!sort) return items;
         const getValue = SORT_VALUE[sort.dataType] || SORT_VALUE.string;
         const sign = sort.direction === 'asc' ? 1 : -1;
         return [...items].sort((a, b) => {
             const valueA = getValue(a[sort.column]);
             const valueB = getValue(b[sort.column]);
-            return valueA < valueB ? -sign : valueA > valueB ? sign : 0;
+            if (valueA === valueB) return sign * (a.originalIndex - b.originalIndex); // egyformáknál a rögzítés sorrendje
+            return valueA < valueB ? -sign : sign;
         });
     }
 
@@ -1301,18 +1422,35 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function initTableSorting(kind) {
-        const headers = COLLECTIONS[kind].pane.querySelectorAll('.sortable');
+        const { pane, sortSelect } = COLLECTIONS[kind];
+        const headers = pane.querySelectorAll('.sortable');
+        const markSorted = () => {
+            const { column, direction } = currentSort[kind];
+            headers.forEach((header) => {
+                header.classList.toggle('sort-asc', header.dataset.sort === column && direction === 'asc');
+                header.classList.toggle('sort-desc', header.dataset.sort === column && direction === 'desc');
+            });
+            sortSelect.value = `${column}:${direction}`;
+            if (!sortSelect.value) sortSelect.value = 'custom'; // olyan oszlop, ami a legördülőben nincs benne
+        };
         headers.forEach((header) => {
             header.addEventListener('click', () => {
                 const { sort: column, type: dataType } = header.dataset;
                 const previous = currentSort[kind];
-                const direction = previous?.column === column && previous.direction === 'asc' ? 'desc' : 'asc';
+                const direction = previous.column === column && previous.direction === 'asc' ? 'desc' : 'asc';
                 currentSort[kind] = { column, direction, dataType };
-                headers.forEach((h) => h.classList.remove('sort-asc', 'sort-desc'));
-                header.classList.add(`sort-${direction}`);
+                markSorted();
                 renderSortedCollection(kind);
             });
         });
+        sortSelect.addEventListener('change', () => sortBy(kind, ...sortSelect.value.split(':')));
+        markSorted();
+    }
+
+    // Rendezés kívülről: a táblázat fejlécét nyomja meg, amíg a kért irányba nem áll
+    function sortBy(kind, column, direction) {
+        const header = COLLECTIONS[kind].pane.querySelector(`.sortable[data-sort="${column}"]`);
+        while (!header.classList.contains(`sort-${direction}`)) header.click();
     }
 
     // --- Keresés (saját listák és az admin lista is ezt használja) ---
@@ -1347,7 +1485,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function suggestionHtml({ text, icon, typeLabel }, searchTerm, isSelected = false) {
         return `
             <div class="suggestion-item ${isSelected ? 'selected' : ''}" data-text="${escapeHtml(text)}">
-                <span class="suggestion-icon">${icon}</span>
+                ${SorUi.icon(icon)}
                 <span class="suggestion-text">${highlightSearchTerm(text, searchTerm)}</span>
                 <span class="suggestion-type">${escapeHtml(typeLabel)}</span>
             </div>`;
@@ -1366,17 +1504,17 @@ document.addEventListener('DOMContentLoaded', () => {
             const total = getItems().length;
             const matches = findMatches(kind, term);
 
-            clearBtn.style.display = term ? 'flex' : 'none';
-            infoBox.style.color = !term ? '' : matches.length ? '#3498db' : '#e74c3c';
-            if (!term) infoBox.textContent = `${total} tétel összesen`;
+            clearBtn.style.display = term ? 'grid' : 'none';
+            infoBox.style.color = term && !matches.length ? 'var(--danger)' : '';
+            if (!term) infoBox.textContent = '';
             else if (matches.length) infoBox.textContent = `${matches.length} találat ${total} tételből`;
-            else infoBox.textContent = `Nincs találat: "${term}"`;
+            else infoBox.textContent = `Nincs találat erre: ${term}`;
 
             const hasSuggestions = Boolean(term) && matches.length > 0;
             if (hasSuggestions) {
                 suggestionsBox.innerHTML = matches
                     .slice(0, 5)
-                    .map((item) => ({ text: item[nameField], icon: '🔍', typeLabel: item[categoryField] }))
+                    .map((item) => ({ text: item[nameField], icon: 'find', typeLabel: item[categoryField] }))
                     .map((suggestion) => suggestionHtml(suggestion, term))
                     .join('');
             }
@@ -1422,17 +1560,14 @@ document.addEventListener('DOMContentLoaded', () => {
         charts[canvasId] = new Chart($(canvasId).getContext('2d'), {
             type,
             data: { labels, datasets: [dataset] },
-            options: { responsive: true, maintainAspectRatio: false, ...options }
+            options: { responsive: true, maintainAspectRatio: false, locale: 'hu-HU', ...options }
         });
     }
 
-    // Függőleges színátmenet a vonaldiagramok kitöltéséhez
-    function verticalGradient(canvasId, height, rgb, opacity) {
-        const gradient = $(canvasId).getContext('2d').createLinearGradient(0, 0, 0, height);
-        gradient.addColorStop(0, `rgba(${rgb}, ${opacity})`);
-        gradient.addColorStop(1, `rgba(${rgb}, 0)`);
-        return gradient;
-    }
+    // A grafikonok az oldal aktuális (világos vagy sötét) színeit használják
+    const themeColor = (name) => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
+    const CHART_COLORS = ['#ffb81c', '#cf2342', '#8fa0ff', '#5ec2b0', '#ee7a12', '#8b2f6b', '#a89284'];
+    const CHART_BLUE = '#6f82ff';
 
     // A legnagyobb kategóriák, a maradék "Egyéb" néven összevonva
     function topWithOthers(entries, limit) {
@@ -1445,31 +1580,60 @@ document.addEventListener('DOMContentLoaded', () => {
     const valuesOf = (entries) => entries.map(([, value]) => value);
     const sortedEntries = (counts) => Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : 1));
 
-    const AXIS_TICKS = { color: '#ccc' };
+    const axisTicks = () => ({ color: themeColor('mut'), font: { family: 'Figtree', size: 13 } });
     const HIDDEN_LEGEND = { legend: { display: false } };
-    const LIGHT_LEGEND = { legend: { labels: AXIS_TICKS } };
-    const gridAxis = (opacity, extra = {}) => ({
-        grid: { color: `rgba(255,255,255,${opacity})` },
-        ticks: AXIS_TICKS,
+    const sideLegend = () => ({
+        legend: {
+            position: 'right',
+            labels: { ...axisTicks(), color: themeColor('ink'), usePointStyle: true, padding: 14 }
+        }
+    });
+    const gridAxis = (extra = {}) => ({
+        grid: { color: themeColor('line') },
+        border: { display: false },
+        // nulláról induló tengelyen darabszám van: ott csak egész osztások kellenek
+        ticks: { ...axisTicks(), maxTicksLimit: 6, precision: extra.beginAtZero ? 0 : undefined },
         ...extra
     });
-    const plainAxis = (ticks = {}) => ({ grid: { display: false }, ticks: { ...AXIS_TICKS, ...ticks } });
+    const plainAxis = (ticks = {}) => ({
+        grid: { display: false },
+        border: { display: false },
+        ticks: { ...axisTicks(), ...ticks }
+    });
+    const radarAxis = () => ({
+        min: 0,
+        max: 10,
+        angleLines: { color: themeColor('line') },
+        grid: { color: themeColor('line') },
+        pointLabels: { color: themeColor('ink'), font: { family: 'Figtree', size: 14, weight: 600 } },
+        ticks: { ...axisTicks(), stepSize: 2, backdropColor: 'transparent' }
+    });
+    const doughnutDataset = (data) => ({
+        data,
+        backgroundColor: CHART_COLORS,
+        borderColor: themeColor('soft'), // vékony hézag a szeletek között
+        borderWidth: 3
+    });
+    const WEEKDAYS = ['Hét', 'Kedd', 'Sze', 'Csüt', 'Pén', 'Szo', 'Vas'];
+    const monthLabel = (month) => new Date(`${month}-02`).toLocaleString('hu-HU', { year: 'numeric', month: 'short' });
+    const lineStyle = (color) => ({
+        borderColor: color,
+        backgroundColor: `${color}33`,
+        borderWidth: 4,
+        pointRadius: 5,
+        pointHoverRadius: 8,
+        pointBackgroundColor: color,
+        fill: true,
+        tension: 0.35
+    });
 
     // ============================================================
     // SAJÁT STATISZTIKÁK
     // ============================================================
 
-    const STATS_TAB_KEYS = {
-        overview: 'áttekintés',
-        trends: 'idővonal',
-        radar: 'ízvilág',
-        consumption: 'fogyasztás',
-        fun: 'fun'
-    };
-
     window.switchStatsSubTab = function (tabName) {
         document.querySelectorAll('.stats-sub-btn').forEach((btn) => {
-            btn.classList.toggle('active', btn.textContent.toLowerCase().includes(STATS_TAB_KEYS[tabName]));
+            btn.classList.toggle('active', btn.dataset.statsTab === tabName);
         });
         document.querySelectorAll('.stats-sub-pane').forEach((pane) => {
             pane.classList.toggle('active', pane.id === `stats-sub-${tabName}`);
@@ -1495,16 +1659,17 @@ document.addEventListener('DOMContentLoaded', () => {
         const average = averageOf(items);
 
         setText('statTotalCount', items.length);
-        setText('statTotalAvg', average.toFixed(2));
-        setText('statAvgAbv', `${averageAbv.toFixed(1)}%`);
+        setText('statTotalAvg', formatNumber(average, 2));
+        setText('statAvgAbv', `${formatNumber(averageAbv, 1)}%`);
+        renderStatHighlights(items);
         if (items.length === 0) return;
 
         const strongest = maxBy(withAbv, itemAbv);
         const weakest = maxBy(withAbv, (item) => -itemAbv(item));
         setText('statStrongest', strongest ? itemName(strongest) : '-');
-        setText('statStrongestVal', `${strongest ? itemAbv(strongest) : 0}%`);
+        setText('statStrongestVal', `${formatNumber(strongest ? itemAbv(strongest) : 0)}%`);
         setText('statWeakest', weakest ? itemName(weakest) : '-');
-        setText('statWeakestVal', `${weakest ? itemAbv(weakest) : 0}%`);
+        setText('statWeakestVal', `${formatNumber(weakest ? itemAbv(weakest) : 0)}%`);
 
         const [topLocation, topLocationCount] =
             rankedCounts(
@@ -1516,15 +1681,61 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const best = maxBy(items, (item) => toNumber(item.avg));
         setText('statHighScoreName', itemName(best));
-        setText('statHighScoreVal', best.avg);
+        setText('statHighScoreVal', `${formatNumber(best.avg, 1)} pont`);
 
         const bestLook = maxBy(items, (item) => toNumber(item.look));
         const bestTaste = maxBy(items, (item) => toNumber(item.taste));
-        setText('statBestLook', `${itemName(bestLook)} (${bestLook.look})`);
-        setText('statBestTaste', `${itemName(bestTaste)} (${bestTaste.taste})`);
+        setText('statBestLook', `${itemName(bestLook)} (${formatNumber(bestLook.look)})`);
+        setText('statBestTaste', `${itemName(bestTaste)} (${formatNumber(bestTaste.taste)})`);
 
         renderMyStatsCharts(items, average, averageAbv);
     }
+
+    // Egy vízszintes sáv: felirat, kitöltés (0–1), érték
+    const barRow = ({ label, fill, value, color = '#ffb81c' }, i) => `
+        <div class="hb"><span title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+            <div class="tube"><i style="--w: ${fill * 100}%; --c: ${color}; --i: ${i}"></i></div><b>${value}</b></div>`;
+
+    // Kiemelt mondat a kedvenc típusról, átlagpont típusonként, és a három érzék pohara
+    function renderStatHighlights(items) {
+        const typeOf = (item) => item.category || item.type || 'Egyéb';
+        const types = rankedCounts(items, typeOf).map(([name, count]) => {
+            const ofType = items.filter((item) => typeOf(item) === name);
+            return { name, count, average: averageOf(ofType), look: SorUi.lookOf(ofType[0]) };
+        });
+        // Kevés kóstolásból még nem lehet kedvenc, ha van gyakoribb típus is
+        const favorite = maxBy(
+            types.filter(({ count }) => count >= Math.min(3, types[0].count)),
+            ({ average }) => average
+        );
+        $('statLead').innerHTML = favorite
+            ? `<h2>A kedvenced: ${escapeHtml(favorite.name)}, átlagosan ${formatNumber(favorite.average, 1)} pont.</h2>
+               ${SorUi.glass(favorite.average, favorite.look)}`
+            : '<h2>Értékeld az első italod, és itt megjelenik az ízlésed.</h2>';
+        $('statTypeBars').innerHTML = types
+            .slice(0, 7)
+            .sort((a, b) => b.average - a.average)
+            .map(({ name, average, look }) => ({
+                label: name,
+                fill: average / 10,
+                value: formatNumber(average, 1),
+                color: SorUi.tintOf(look)
+            }))
+            .map(barRow)
+            .join('');
+
+        const mainLook = types.length ? types[0].look : 'Lager';
+        $('statSenses').innerHTML = SENSES.map(({ field, label }) => {
+            const average = items.length ? sumBy(items, (item) => toNumber(item[field])) / items.length : 0;
+            return `<div>${SorUi.glass(average, mainLook, { form: 'pint' })}<b>${formatNumber(average, 1)}</b>${label}</div>`;
+        }).join('');
+    }
+
+    const SENSES = [
+        { field: 'look', label: 'Külalak' },
+        { field: 'smell', label: 'Illat' },
+        { field: 'taste', label: 'Íz' }
+    ];
 
     function renderMyStatsCharts(items, average, averageAbv) {
         const categories = topWithOthers(
@@ -1534,77 +1745,40 @@ document.addEventListener('DOMContentLoaded', () => {
         drawChart('statCategoryChart', {
             type: 'doughnut',
             labels: labelsOf(categories),
-            dataset: {
-                data: valuesOf(categories),
-                backgroundColor: ['#ff6384', '#36a2eb', '#ffce56', '#4bc0c0', '#9966ff', '#ff9f40', '#c9cbcf'],
-                borderWidth: 0
-            },
-            options: { plugins: { legend: { position: 'right', labels: AXIS_TICKS } } }
+            dataset: doughnutDataset(valuesOf(categories)),
+            options: { cutout: '58%', plugins: sideLegend() }
         });
 
         const dates = items.map((item) => parseBeerDate(item.date)).filter(Boolean);
         const months = sortedEntries(countBy(dates, (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`));
         drawChart('statActivityChart', {
             type: 'line',
-            labels: labelsOf(months),
-            dataset: {
-                label: 'Kóstolások száma',
-                data: valuesOf(months),
-                borderColor: '#667eea',
-                backgroundColor: verticalGradient('statActivityChart', 300, '102, 126, 234', 0.5),
-                fill: true,
-                tension: 0.4
-            },
-            options: { scales: { y: gridAxis(0.1, { beginAtZero: true }), x: plainAxis() }, plugins: LIGHT_LEGEND }
+            labels: labelsOf(months).map(monthLabel),
+            dataset: { label: 'Kóstolás', data: valuesOf(months), ...lineStyle('#ffb81c') },
+            options: { scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis() }, plugins: HIDDEN_LEGEND }
         });
 
         const dayCounts = Array(7).fill(0); // hétfőtől vasárnapig
         dates.forEach((date) => dayCounts[(date.getDay() + 6) % 7]++);
         drawChart('statDayChart', {
             type: 'bar',
-            labels: ['Hét', 'Kedd', 'Szer', 'Csüt', 'Pén', 'Szom', 'Vas'],
-            dataset: {
-                label: 'Napok eloszlása',
-                data: dayCounts,
-                backgroundColor: 'rgba(255, 215, 0, 0.6)',
-                borderRadius: 5
-            },
-            options: { scales: { y: { display: false }, x: plainAxis() }, plugins: HIDDEN_LEGEND }
+            labels: WEEKDAYS,
+            dataset: { label: 'Kóstolás', data: dayCounts, backgroundColor: '#ffb81c', borderRadius: 10 },
+            options: { scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis() }, plugins: HIDDEN_LEGEND }
         });
 
         const averageField = (field) => sumBy(items, (item) => toNumber(item[field])) / items.length;
-        const radarValues = [
-            averageField('look'),
-            averageField('smell'),
-            averageField('taste'),
-            Math.min(averageAbv, 10),
-            average
-        ];
         drawChart('statRadarChart', {
             type: 'radar',
-            labels: ['Külalak 👀', 'Illat 👃', 'Íz 👅', 'Alkohol 😵', 'Összhatás ⭐'],
+            labels: [...SENSES.map(({ label }) => label), 'Alkohol', 'Összhatás'],
             dataset: {
-                label: 'Átlagos Értékeléseid',
-                data: radarValues.map((value) => Number(value.toFixed(2))),
-                backgroundColor: 'rgba(217, 70, 239, 0.2)',
-                borderColor: '#d946ef',
-                pointBackgroundColor: '#fff',
-                pointRadius: 5,
-                pointHoverRadius: 7
+                label: 'Átlagos értékelésed',
+                data: [...SENSES.map(({ field }) => averageField(field)), Math.min(averageAbv, 10), average].map(
+                    (value) => Number(value.toFixed(2))
+                ),
+                ...lineStyle(CHART_BLUE)
             },
-            options: {
-                scales: {
-                    r: {
-                        min: 0,
-                        max: 10,
-                        angleLines: { color: 'rgba(255,255,255,0.1)' },
-                        grid: { color: 'rgba(255,255,255,0.1)' },
-                        pointLabels: { color: '#fff', font: { size: 14 } },
-                        ticks: { ...AXIS_TICKS, backdropColor: 'transparent' }
-                    }
-                },
-                plugins: { legend: { labels: { color: '#fff' } } }
-            }
+            options: { scales: { r: radarAxis() }, plugins: HIDDEN_LEGEND }
         });
     }
 
@@ -1615,7 +1789,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const entries = currentConsEntries;
         $('statConsGlasses').textContent = sumBy(entries, (entry) => entry.qty);
         $('statConsDl').textContent = sumBy(entries, (entry) => entry.totalDl);
-        $('statConsUnits').textContent = sumBy(entries, alcoholUnits).toFixed(1);
+        $('statConsUnits').textContent = formatNumber(sumBy(entries, alcoholUnits), 1);
 
         ['statConsTopChart', 'statConsTrendChart', 'statConsScatterChart'].forEach(destroyChart);
         if (entries.length === 0) return;
@@ -1637,14 +1811,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 type: 'bar',
                 labels: labelsOf(top5),
                 dataset: {
-                    label: 'Poharak száma',
+                    label: 'Pohár',
                     data: valuesOf(top5),
-                    backgroundColor: ['#00d4aa', '#36a2eb', '#ffce56', '#ff6384', '#9966ff'],
-                    borderRadius: 8
+                    backgroundColor: '#ffb81c',
+                    borderRadius: 10
                 },
                 options: {
                     indexAxis: 'y',
-                    scales: { x: gridAxis(0.07, { beginAtZero: true }), y: plainAxis() },
+                    scales: { x: gridAxis({ beginAtZero: true }), y: plainAxis() },
                     plugins: HIDDEN_LEGEND
                 }
             });
@@ -1662,20 +1836,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (weeks.length > 0) {
             drawChart('statConsTrendChart', {
                 type: 'line',
-                labels: labelsOf(weeks),
-                dataset: {
-                    label: 'dl / hét',
-                    data: valuesOf(weeks),
-                    borderColor: '#00d4aa',
-                    backgroundColor: verticalGradient('statConsTrendChart', 250, '0, 212, 170', 0.4),
-                    fill: true,
-                    tension: 0.4,
-                    pointRadius: 4,
-                    pointBackgroundColor: '#00d4aa'
-                },
+                labels: labelsOf(weeks).map((week) => `${Number(week.split('-W')[1])}. hét`),
+                dataset: { label: 'dl', data: valuesOf(weeks), ...lineStyle('#ee7a12') },
                 options: {
-                    scales: { y: gridAxis(0.07, { beginAtZero: true }), x: plainAxis({ maxTicksLimit: 8 }) },
-                    plugins: LIGHT_LEGEND
+                    scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis({ maxTicksLimit: 8 }) },
+                    plugins: HIDDEN_LEGEND
                 }
             });
         }
@@ -1688,24 +1853,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 return { x: toNumber(beer.avg), y: count, label: beer.beerName };
             });
         if (points.length > 0) {
-            const axisTitle = (text) => ({ display: true, text, color: '#aaa' });
+            const axisTitle = (text) => ({ display: true, text, color: themeColor('mut') });
             drawChart('statConsScatterChart', {
                 type: 'scatter',
                 dataset: {
                     label: 'Sörök',
                     data: points,
-                    backgroundColor: 'rgba(255, 215, 0, 0.7)',
+                    backgroundColor: '#ffb81cb3',
                     pointRadius: 8,
                     pointHoverRadius: 11
                 },
                 options: {
                     scales: {
-                        x: gridAxis(0.07, { title: axisTitle('Értékelés átlag') }),
-                        y: gridAxis(0.07, { title: axisTitle('Poharak száma'), beginAtZero: true })
+                        x: gridAxis({ title: axisTitle('Átlagpont') }),
+                        y: gridAxis({ title: axisTitle('Poharak száma'), beginAtZero: true })
                     },
                     plugins: {
                         ...HIDDEN_LEGEND,
-                        tooltip: { callbacks: { label: ({ raw }) => `${raw.label}: ${raw.x} pont, ${raw.y}x` } }
+                        tooltip: {
+                            callbacks: {
+                                label: ({ raw }) => `${raw.label}: ${formatNumber(raw.x)} pont, ${raw.y} pohár`
+                            }
+                        }
                     }
                 }
             });
@@ -1737,7 +1906,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function applyAdminSearch() {
         const searchTerm = liveSearchInput.value.trim();
         const term = searchTerm.toLowerCase();
-        clearSearchBtn.style.display = term ? 'flex' : 'none';
+        clearSearchBtn.style.display = term ? 'grid' : 'none';
 
         filteredBeers = beersData;
         if (term) {
@@ -1753,29 +1922,29 @@ document.addEventListener('DOMContentLoaded', () => {
         const total = beersData.length;
         const found = filteredBeers.length;
         if (!term) searchResultsInfo.textContent = `${total} sör összesen`;
-        else if (!found) searchResultsInfo.textContent = `Nincs találat "${searchTerm}" keresésre`;
+        else if (!found) searchResultsInfo.textContent = `Nincs találat erre: ${searchTerm}`;
         else searchResultsInfo.textContent = `${found} találat ${total} sörből`;
-        searchResultsInfo.style.color = !term ? '' : found ? '#3498db' : '#e74c3c';
+        searchResultsInfo.style.color = term && !found ? 'var(--danger)' : '';
     }
 
     function renderBeerTable(searchTerm) {
         const emptyText = searchTerm
-            ? `Nincs a "${escapeHtml(searchTerm)}" keresésnek megfelelő sör.`
+            ? `Nincs ilyen sör: ${escapeHtml(searchTerm)}`
             : 'Nincsenek sörök az adatbázisban.';
         $('beerTableBody').innerHTML =
             filteredBeers
                 .map(
                     (beer) => `
                 <tr>
-                    <td>${formatDate(beer.date, 'N/A')}</td>
-                    <td>${escapeHtml(beer.beerName)}</td>
+                    <td class="cell-nowrap">${formatDate(beer.date, 'N/A')}</td>
+                    <td class="cell-name">${escapeHtml(beer.beerName)}</td>
                     <td>${escapeHtml(beer.location)}</td>
-                    <td>${escapeHtml(beer.beerPercentage || 0)}%</td>
-                    <td>${escapeHtml(beer.look || 0)}</td>
-                    <td>${escapeHtml(beer.smell || 0)}</td>
-                    <td>${escapeHtml(beer.taste || 0)}</td>
-                    <td>${escapeHtml(beer.totalScore || 0)}</td>
-                    <td class="average-cell">${toNumber(beer.avg).toFixed(2)}</td>
+                    <td>${escapeHtml(formatNumber(beer.beerPercentage || 0))}%</td>
+                    <td>${escapeHtml(formatNumber(beer.look || 0))}</td>
+                    <td>${escapeHtml(formatNumber(beer.smell || 0))}</td>
+                    <td>${escapeHtml(formatNumber(beer.taste || 0))}</td>
+                    <td>${escapeHtml(formatNumber(beer.totalScore || 0))}</td>
+                    <td class="average-cell">${formatNumber(beer.avg, 2)}</td>
                     <td>${escapeHtml(RATER_NAMES[beer.ratedBy] || beer.ratedBy)}</td>
                 </tr>`
                 )
@@ -1784,23 +1953,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updateIndexedAverage() {
         const rated = (filteredBeers.length ? filteredBeers : beersData).filter((beer) => toNumber(beer.avg) > 0);
-        const average = averageOf(rated);
-        const avgElement = $('indexedAverage');
-        avgElement.textContent = rated.length ? average.toFixed(2) : 0;
-        const [, color] = [
-            [4, '#27ae60'],
-            [3, '#f39c12'],
-            [2, '#e67e22'],
-            [0, '#e74c3c']
-        ].find(([min]) => average >= min);
-        avgElement.style.color = color;
+        $('indexedAverage').textContent = rated.length ? formatNumber(averageOf(rated), 2) : 0;
     }
 
     const ADMIN_SUGGESTION_TYPES = [
-        ['beerName', '🍺', 'Sör név'],
-        ['type', '🏷️', 'Típus'],
-        ['location', '📍', 'Hely'],
-        ['ratedBy', '👤', 'Értékelő']
+        ['beerName', 'beer', 'Sör neve'],
+        ['type', 'drink', 'Típus'],
+        ['location', 'pin', 'Hely'],
+        ['ratedBy', 'user', 'Értékelő']
     ];
 
     function showSearchSuggestions() {
@@ -1887,30 +2047,26 @@ document.addEventListener('DOMContentLoaded', () => {
         if (beers.length === 0) return;
         const score = (beer) => toNumber(beer.totalScore);
         const best = maxBy(beers, score);
-        $(`${tab}-best-beer`).textContent = `${best.beerName} (${best.totalScore} pont)`;
+        $(`${tab}-best-beer`).textContent = `${best.beerName} (${formatNumber(best.totalScore)} pont)`;
         $(`${tab}-fav-type`).textContent = rankedCounts(beers, (beer) => beer.type)[0][0];
         if (tab === 'common') {
             $('common-fav-location').textContent = rankedCounts(beers, (beer) => beer.location)[0][0];
         } else {
-            $(`${tab}-avg-score`).textContent = `${(sumBy(beers, score) / beers.length).toFixed(2)} pont`;
+            $(`${tab}-avg-score`).textContent = `${formatNumber(sumBy(beers, score) / beers.length, 2)} pont`;
         }
     }
 
-    const chartTitle = (text) => ({ title: { display: true, text, font: { size: 16 } } });
+    const chartTitle = (text) => ({
+        title: { display: true, text, color: themeColor('ink'), font: { family: 'Gabarito', size: 19, weight: 700 } }
+    });
 
     function renderTypeChart(canvasId, title, beers) {
         const types = countBy(beers, (beer) => beer.type || 'Ismeretlen');
         drawChart(canvasId, {
             type: 'doughnut',
             labels: Object.keys(types),
-            dataset: {
-                label: 'Sörök száma',
-                data: Object.values(types),
-                backgroundColor: ['#667eea', '#764ba2', '#f093fb', '#f5576c', '#f39c12', '#27ae60', '#3498db'],
-                borderColor: '#fff',
-                borderWidth: 2
-            },
-            options: { plugins: chartTitle(title) }
+            dataset: { label: 'Sörök száma', ...doughnutDataset(Object.values(types)) },
+            options: { cutout: '58%', plugins: { ...sideLegend(), ...chartTitle(title) } }
         });
     }
 
@@ -1922,11 +2078,13 @@ document.addEventListener('DOMContentLoaded', () => {
             dataset: {
                 label: 'Értékelések száma',
                 data: valuesOf(scores),
-                backgroundColor: 'rgba(118, 75, 162, 0.7)',
-                borderColor: 'rgba(118, 75, 162, 1)',
-                borderWidth: 1
+                backgroundColor: '#ffb81c',
+                borderRadius: 8
             },
-            options: { scales: { y: { beginAtZero: true } }, plugins: chartTitle(title) }
+            options: {
+                scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis() },
+                plugins: { ...HIDDEN_LEGEND, ...chartTitle(title) }
+            }
         });
     }
 
@@ -1941,18 +2099,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const months = sortedEntries(scoresByMonth);
         drawChart(canvasId, {
             type: 'line',
-            labels: labelsOf(months).map((month) =>
-                new Date(`${month}-02`).toLocaleString('hu-HU', { year: 'numeric', month: 'short' })
-            ),
+            labels: labelsOf(months).map(monthLabel),
             dataset: {
                 label: 'Átlagpontszám',
                 data: valuesOf(months).map((scores) => sumBy(scores, (score) => score) / scores.length),
-                fill: true,
-                backgroundColor: 'rgba(102, 126, 234, 0.2)',
-                borderColor: 'rgba(102, 126, 234, 1)',
-                tension: 0.1
+                ...lineStyle('#ee7a12')
             },
-            options: { plugins: chartTitle(title) }
+            options: { scales: { y: gridAxis(), x: plainAxis() }, plugins: { ...HIDDEN_LEGEND, ...chartTitle(title) } }
         });
     }
 
@@ -1979,14 +2132,14 @@ document.addEventListener('DOMContentLoaded', () => {
         yearly: { name: 'Éves', goBack: (date) => date.setFullYear(date.getFullYear() - 1) }
     };
     const RECAP_SCOPES = {
-        beer: { label: 'SÖR VISSZATEKINTŐ', emptyText: 'Még nem értékeltél söröket. 🍺' },
-        drink: { label: 'ITAL VISSZATEKINTŐ', emptyText: 'Még nem értékeltél italokat. 🍹' },
-        all: { label: 'SÖR + ITAL VISSZATEKINTŐ', emptyText: 'Még nincs egyetlen értékelésed sem. 🍻' }
+        beer: { label: 'Sörök', emptyText: 'Még nem értékeltél söröket.' },
+        drink: { label: 'Italok', emptyText: 'Még nem értékeltél italokat.' },
+        all: { label: 'Sörök és italok', emptyText: 'Még nincs egyetlen értékelésed sem.' }
     };
 
     let currentRecapScope = 'beer';
     let currentAdminRecapView = 'common';
-    let lastRecap = null; // { beers, title } – a story mód ebből dolgozik
+    let lastRecap = null; // { beers, title, data } – a story mód és a grafikonok ebből dolgoznak
 
     function filterByPeriod(items, period) {
         const now = new Date();
@@ -2000,7 +2153,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Spinner, majd (rövid késleltetéssel) a kész visszatekintő vagy a magyarázó szöveg
     function generateRecap(container, { items, period, title, scopeLabel, noItemsText, noActivityText, onDone }) {
-        const showText = (text) => (container.innerHTML = `<p class="recap-no-results">${text}</p>`);
+        const showText = (text) => (container.innerHTML = `<p class="empty">${text}</p>`);
         container.innerHTML = '<div class="recap-spinner"></div>';
         setTimeout(() => {
             try {
@@ -2010,7 +2163,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 else renderRecapDashboard(filtered, container, title, scopeLabel);
             } catch (error) {
                 console.error('Hiba a visszatekintő készítésekor:', error);
-                showText('Hiba történt. :(');
+                showText('Hiba történt, próbáld újra.');
             } finally {
                 onDone?.();
             }
@@ -2059,18 +2212,19 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!button) return;
             currentAdminRecapView = button.dataset.tab;
             activateButton(tabs, '.stat-tab-btn', button);
-            results.innerHTML = '<p class="recap-placeholder">Válassz egy időszakot a kezdéshez.</p>';
+            results.innerHTML = '<p class="empty">Válassz egy időszakot a kezdéshez.</p>';
         });
 
         $('adminRecapControls').addEventListener('click', (e) => {
             const button = e.target.closest('.recap-btn');
             if (!button) return;
             const { period } = button.dataset;
+            activateButton($('adminRecapControls'), '.recap-btn', button);
             button.classList.add('loading');
             generateRecap(results, {
                 items: beersOfTab(currentAdminRecapView),
                 period,
-                title: `${ADMIN_TAB_LABELS[currentAdminRecapView]} - ${RECAP_PERIODS[period].name}`,
+                title: `${ADMIN_TAB_LABELS[currentAdminRecapView]} ${RECAP_PERIODS[period].name.toLowerCase()}`,
                 noActivityText: 'Nincs adat erre az időszakra.',
                 onDone: () => button.classList.remove('loading')
             });
@@ -2150,25 +2304,25 @@ document.addEventListener('DOMContentLoaded', () => {
         strongest
     }) {
         const insights = [];
-        const add = (icon, text) => insights.push({ icon, text });
+        const add = (text) => insights.push(text);
 
-        if (avgScore >= 8) add('🧐', 'Igazi ínyenc — magas az átlagpontod.');
-        else if (avgScore > 0 && avgScore <= 4 && count >= 3) add('🧪', 'Szigorú kritikus vagy.');
+        if (avgScore >= 8) add('Igazi ínyenc vagy, magas az átlagpontod.');
+        else if (avgScore > 0 && avgScore <= 4 && count >= 3) add('Szigorú kritikus vagy.');
 
-        if (weekend > weekday) add('🎉', 'Hétvégi harcos.');
-        else if (weekday > weekend) add('👔', 'A hétköznapok sem állítanak meg.');
+        if (weekend > weekday) add('Hétvégi harcos vagy.');
+        else if (weekday > weekend) add('A hétköznapok sem állítanak meg.');
 
         if (hasDates) {
-            if (avgHour >= 22 || avgHour < 4) add('🦉', 'Éjszakai bagoly.');
-            else if (avgHour < 12) add('🍳', 'Reggeli korhely.');
-            else if (avgHour >= 18) add('🌙', 'Esti ínyenc.');
+            if (avgHour >= 22 || avgHour < 4) add('Éjszakai bagoly vagy.');
+            else if (avgHour < 12) add('Reggeli korhely vagy.');
+            else if (avgHour >= 18) add('Esti ínyenc vagy.');
         }
 
-        if (topTypes.length >= 5) add('🌍', `Felfedező — ${topTypes.length} különböző stílus.`);
-        else if (topTypes[0]?.pct >= 60) add('❤️', `Hűséges: ${topTypes[0].name} a kedvenc stílusod.`);
+        if (topTypes.length >= 5) add(`Felfedező vagy, ${topTypes.length} különböző stílussal.`);
+        else if (topTypes[0]?.pct >= 60) add(`Hűséges típus: a kedvenc stílusod ${topTypes[0].name}.`);
 
-        if (longestStreak >= 3) add('🔥', `${longestStreak} napos sorozat!`);
-        if (strongest?.abv >= 8) add('🥊', `Nem félsz az erőstől (${Math.round(strongest.abv * 10) / 10}%).`);
+        if (longestStreak >= 3) add(`${longestStreak} napos sorozat!`);
+        if (strongest?.abv >= 8) add(`Nem félsz az erőstől: ${formatNumber(Math.round(strongest.abv * 10) / 10)}%.`);
         return insights;
     }
 
@@ -2176,6 +2330,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const items = beers.map((beer) => ({
             name: itemName(beer) || 'Ismeretlen',
             type: recapItemStyle(beer),
+            glass: SorUi.lookOf(beer), // milyen pohárban jelenik meg
             location: beer.location || 'Ismeretlen',
             abv: itemAbv(beer),
             look: toNumber(beer.look),
@@ -2266,346 +2421,245 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Dashboard kirajzolása ---
-    function renderRecapDashboard(beers, container, periodName, scopeLabel) {
+    // Egy sor a ranglistákban: pohár, név, részletek, érték
+    const topItemHtml = ({ name, look, score, details, value }) => `
+        <div class="top-item">${SorUi.glass(score, look, { still: true })}
+            <div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(details)}</small></div><b>${value}</b></div>`;
+
+    function renderRecapDashboard(beers, container, periodName, scopeLabel = 'Sörök') {
         // A lecserélt vásznakhoz tartozó régi grafikonok megszüntetése
         Object.keys(RECAP_CHARTS).forEach(destroyChart);
 
         const R = buildRecapData(beers);
-        lastRecap = { beers, title: periodName };
+        lastRecap = { beers, title: periodName, data: R };
 
-        const f1 = (n) => (Math.round(n * 10) / 10).toFixed(1);
-        const f2 = (n) => (Math.round(n * 100) / 100).toFixed(2);
-        const formatDay = (date) => `${date.getFullYear()}.${pad2(date.getMonth() + 1)}.${pad2(date.getDate())}`;
-        const rangeTxt = R.firstDate ? `${formatDay(R.firstDate)} – ${formatDay(R.lastDate)}` : '';
+        const one = (n) => formatNumber(n, 1);
+        const formatDay = (date) => date.toLocaleDateString('hu-HU');
+        const range = R.firstDate ? `${formatDay(R.firstDate)} – ${formatDay(R.lastDate)}` : '';
+        const [best] = R.topBeers;
+        const panel = (title, content, className = '') =>
+            `<section class="panel ${className}"><h3>${title}</h3>${content || '<p class="empty">Nincs adat.</p>'}</section>`;
+        const chartPanel = (title, canvasId, className) =>
+            panel(title, `<div class="chart-container"><canvas id="${canvasId}"></canvas></div>`, className);
 
-        const kpi = (ico, val, lbl) =>
-            `<div class="sfm-kpi"><div class="sfm-kpi-ico">${ico}</div><div class="sfm-kpi-val sfm-num">${val}</div><div class="sfm-kpi-lbl">${lbl}</div></div>`;
-        const empty = '<p class="sfm-empty">Nincs adat.</p>';
-        const medal = ['🥇', '🥈', '🥉'];
-
-        const topBeersHtml = R.topBeers
-            .map(
-                (b, i) => `
-        <div class="sfm-item">
-            <div class="sfm-rank">${i < 3 ? medal[i] : i + 1}</div>
-            <div class="sfm-item-main">
-                <div class="sfm-item-name">${escapeHtml(b.name)}</div>
-                <div class="sfm-item-meta">
-                    <span class="sfm-chip">${escapeHtml(b.type)}</span>
-                    ${b.abv > 0 ? `<span class="sfm-chip ghost">${f1(b.abv)}%</span>` : ''}
-                    <span class="sfm-item-loc">📍 ${escapeHtml(b.location)}</span>
-                </div>
-            </div>
-            <div class="sfm-score">${f1(b.avg)}<span>/10</span></div>
-        </div>`
-            )
+        const kpis = [
+            [R.count, 'kóstolás'],
+            [formatNumber(R.avgScore, 2), 'átlagpont'],
+            [`${one(R.estLiters)} l`, 'becsült mennyiség'],
+            [R.uniqueTypes, 'stílus'],
+            [R.uniqueLocations, 'helyszín'],
+            [`${one(R.avgAbv)}%`, 'átlagos alkohol'],
+            [R.activeDays, 'aktív nap'],
+            [R.longestStreak, 'napos sorozat']
+        ]
+            .map(([value, label]) => `<div class="kpi-card"><b data-count>${value}</b><span>${label}</span></div>`)
             .join('');
 
-        const maxTypeCount = R.topTypes.length ? R.topTypes[0].count : 1;
-        const typesHtml = R.topTypes
-            .slice(0, 8)
-            .map(
-                (t) => `
-        <div class="sfm-genre">
-            <div class="sfm-genre-top"><span class="sfm-genre-name">${escapeHtml(t.name)}</span><span class="sfm-genre-val">${t.count} db · ⌀ ${f1(t.avg)}</span></div>
-            <div class="sfm-bar"><div class="sfm-bar-fill" style="width:${(t.count / maxTypeCount) * 100}%"></div></div>
-        </div>`
+        const topBeers = R.topBeers
+            .map((beer) =>
+                topItemHtml({
+                    name: beer.name,
+                    look: beer.glass,
+                    score: beer.avg,
+                    details: [beer.type, beer.abv > 0 && `${one(beer.abv)}%`, beer.location].filter(Boolean).join(', '),
+                    value: one(beer.avg)
+                })
             )
             .join('');
+        const countBars = (groups, limit) =>
+            groups
+                .slice(0, limit)
+                .map(({ name, count, avg }) => ({
+                    label: name,
+                    fill: count / groups[0].count,
+                    value: `${count}<small>${one(avg)} pont</small>`
+                }))
+                .map(barRow)
+                .join('');
 
-        const locHtml = R.topLocations
-            .slice(0, 6)
-            .map(
-                (l, i) => `
-        <div class="sfm-item compact">
-            <div class="sfm-rank small">${i + 1}</div>
-            <div class="sfm-item-main"><div class="sfm-item-name">${escapeHtml(l.name)}</div><div class="sfm-item-meta"><span class="sfm-item-loc">⌀ ${f1(l.avg)} pont</span></div></div>
-            <div class="sfm-count">${l.count}<span>db</span></div>
-        </div>`
-            )
-            .join('');
-
-        const rec = R.records;
-        const recCard = (ico, lbl, item, valTxt) =>
-            item
-                ? `
-        <div class="sfm-record">
-            <div class="sfm-record-ico">${ico}</div>
-            <div class="sfm-record-body"><div class="sfm-record-lbl">${lbl}</div><div class="sfm-record-name">${escapeHtml(item.name)}</div></div>
-            <div class="sfm-record-val">${valTxt}</div>
-        </div>`
-                : '';
-        const recordsHtml = [
-            recCard('👑', 'Legjobb', rec.best, f1(rec.best.avg)),
-            recCard('💀', 'Leggyengébb', rec.worst, f1(rec.worst.avg)),
-            recCard('🥊', 'Legerősebb', rec.strongest, rec.strongest && `${f1(rec.strongest.abv)}%`),
-            recCard('🪶', 'Leglágyabb', rec.weakest, rec.weakest && `${f1(rec.weakest.abv)}%`),
-            recCard('👀', 'Legszebb', rec.bestLook, f1(rec.bestLook.look)),
-            recCard('👅', 'Legízletesebb', rec.bestTaste, f1(rec.bestTaste.taste))
-        ].join('');
-        let bigDayHtml = '';
-        if (rec.biggestDay) {
-            const [, month, day] = rec.biggestDay.date.split('-').map(Number);
-            bigDayHtml = `<div class="sfm-record wide"><div class="sfm-record-ico">📆</div><div class="sfm-record-body"><div class="sfm-record-lbl">Legaktívabb nap</div><div class="sfm-record-name">${month}.${day}</div></div><div class="sfm-record-val">${rec.biggestDay.count} db</div></div>`;
+        const { records } = R;
+        const facts = [
+            ['Legjobb', records.best, one(records.best.avg)],
+            ['Leggyengébb', records.worst, one(records.worst.avg)],
+            ['Legerősebb', records.strongest, `${one(records.strongest?.abv)}%`],
+            ['Leglágyabb', records.weakest, `${one(records.weakest?.abv)}%`],
+            ['Legszebb', records.bestLook, one(records.bestLook.look)],
+            ['Legízletesebb', records.bestTaste, one(records.bestTaste.taste)]
+        ].filter(([, item]) => item);
+        if (records.biggestDay) {
+            const { date, count } = records.biggestDay;
+            facts.push(['Legaktívabb nap', { name: formatDay(new Date(`${date}T12:00`)) }, `${count} db`]);
         }
+        const recordsHtml = facts
+            .map(
+                ([label, { name }, value]) =>
+                    `<div class="record"><div><small>${label}</small><strong>${escapeHtml(name)}</strong></div><b>${value}</b></div>`
+            )
+            .join('');
 
-        const raterEntries = Object.entries(R.raters);
-        const ratersHtml =
-            raterEntries.length > 1
-                ? `<div class="sfm-section"><div class="sfm-section-head"><h4>👥 Ki értékelte?</h4></div><div class="sfm-raters">${raterEntries.map(([rater, count]) => `<div class="sfm-rater"><span class="sfm-rater-name">${escapeHtml(RATER_NAMES[rater] || rater)}</span><span class="sfm-rater-count">${count} db</span></div>`).join('')}</div></div>`
-                : '';
-
-        const insightsHtml = R.insights.length
-            ? `<div class="sfm-section"><div class="sfm-section-head"><h4>✨ Rólad árulkodik</h4></div><div class="sfm-insights">${R.insights.map((i) => `<div class="sfm-insight"><span>${i.icon}</span>${escapeHtml(i.text)}</div>`).join('')}</div></div>`
-            : '';
-
-        const top = R.topBeers[0],
-            topType = R.topTypes[0],
-            topLoc = R.topLocations[0];
-        const shareCardHtml = `
-        <div class="sfm-share-card" id="recapShareCard">
-            <div class="sfm-share-head">
-                <div class="sfm-share-brand">🍺 Sör Visszatekintő</div>
-                <div class="sfm-share-period">${escapeHtml(periodName)}${rangeTxt ? ` · ${rangeTxt}` : ''}</div>
-            </div>
-            <div class="sfm-share-big">
-                <div><div class="sfm-share-num">${R.count}</div><div class="sfm-share-lbl">kóstolás</div></div>
-                <div><div class="sfm-share-num">${f2(R.avgScore)}</div><div class="sfm-share-lbl">átlagpont</div></div>
-                <div><div class="sfm-share-num">${f1(R.estLiters)}L</div><div class="sfm-share-lbl">becsült</div></div>
-            </div>
-            <div class="sfm-share-rows">
-                ${top ? `<div class="sfm-share-row"><span>👑 Kedvenc</span><b>${escapeHtml(top.name)} · ${f1(top.avg)}</b></div>` : ''}
-                ${topType ? `<div class="sfm-share-row"><span>🧬 Top stílus</span><b>${escapeHtml(topType.name)}</b></div>` : ''}
-                ${topLoc ? `<div class="sfm-share-row"><span>📍 Törzshely</span><b>${escapeHtml(topLoc.name)}</b></div>` : ''}
-                ${rec.strongest ? `<div class="sfm-share-row"><span>🥊 Legerősebb</span><b>${f1(rec.strongest.abv)}%</b></div>` : ''}
-            </div>
-            <div class="sfm-share-foot">${R.uniqueTypes} stílus · ${R.uniqueLocations} helyszín · ${R.activeDays} aktív nap</div>
-        </div>`;
+        const raters = Object.entries(R.raters);
+        const ratersHtml = raters
+            .map(([rater, count]) => ({ label: RATER_NAMES[rater] || rater, fill: count / R.count, value: count }))
+            .map(barRow)
+            .join('');
+        const insightsHtml = R.insights.map((text) => `<li>${escapeHtml(text)}</li>`).join('');
 
         container.innerHTML = `
-    <div class="sfm-recap" id="sfmRecap">
-        <div class="sfm-hero">
-            <div class="sfm-hero-left">
-                <div class="sfm-hero-eyebrow">${escapeHtml(scopeLabel || 'SÖR VISSZATEKINTŐ')}</div>
-                <h2 class="sfm-hero-title">${escapeHtml(periodName)}</h2>
-                ${rangeTxt ? `<div class="sfm-hero-sub">${rangeTxt}</div>` : ''}
+            <section class="lead recap-lead">
+                <div>
+                    <h2>${escapeHtml(periodName)} visszatekintő</h2>
+                    <p>${escapeHtml(scopeLabel)}${range ? `, ${range}` : ''}</p>
+                    <div class="row">
+                        <button type="button" class="btn" onclick="openRecapStory()">${SorUi.icon('play')}Story mód</button>
+                        <button type="button" class="btn g" onclick="downloadRecapCard()">${SorUi.icon('download')}Kép mentése</button>
+                    </div>
+                </div>
+                ${SorUi.glass(best.avg, best.glass)}
+            </section>
+            <div class="kpi-grid recap-kpis">${kpis}</div>
+            <div class="panels">
+                ${panel('A legjobbjaid', topBeers)}
+                ${panel('Stílusok', countBars(R.topTypes, 8))}
+                ${panel('Törzshelyeid', countBars(R.topLocations, 6))}
+                ${panel('Rekordok', recordsHtml)}
+                ${raters.length > 1 ? panel('Ki értékelte?', ratersHtml, 'wide') : ''}
+                ${chartPanel('Aktivitás az időszakban', 'recapChartTimeline', 'wide')}
+                ${chartPanel('Milyen pontokat adtál?', 'recapChartScores')}
+                ${chartPanel('Stílusok aránya', 'recapChartTypes')}
+                ${chartPanel('Mely napokon?', 'recapChartDow')}
+                ${chartPanel('Mely órákban?', 'recapChartHours')}
+                ${chartPanel('Érzékszervi profil', 'recapChartSensory')}
+                ${insightsHtml ? panel('Rólad árulkodik', `<ul class="insights">${insightsHtml}</ul>`) : ''}
             </div>
-            <div class="sfm-hero-badge"><span class="sfm-hero-num sfm-num">${R.count}</span><span class="sfm-hero-num-lbl">tétel</span></div>
-        </div>
-
-        <div class="sfm-actions">
-            <button class="sfm-btn primary" type="button" onclick="openRecapStory()">📲 Story mód</button>
-            <button class="sfm-btn" type="button" onclick="downloadRecapCard()">📥 Kép mentése</button>
-        </div>
-
-        <div class="sfm-kpis">
-            ${kpi('🍺', R.count, 'Kóstolás')}
-            ${kpi('⭐', f2(R.avgScore), 'Átlagpont')}
-            ${kpi('🌊', f1(R.estLiters) + ' L', 'Becsült mennyiség')}
-            ${kpi('🧬', R.uniqueTypes, 'Stílus')}
-            ${kpi('📍', R.uniqueLocations, 'Helyszín')}
-            ${kpi('🥃', f1(R.avgAbv) + '%', 'Átlag alkohol')}
-            ${kpi('📅', R.activeDays, 'Aktív nap')}
-            ${kpi('🔥', R.longestStreak, 'Sorozat')}
-        </div>
-
-        <div class="sfm-grid-2">
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>🏆 Legjobb tételeid</h4><span class="sfm-section-sub">pont szerint</span></div>
-                <div class="sfm-list">${topBeersHtml || empty}</div>
-            </div>
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>🧬 Stílusok</h4><span class="sfm-section-sub">top ${Math.min(R.topTypes.length, 8)}</span></div>
-                <div class="sfm-genres">${typesHtml || empty}</div>
-            </div>
-        </div>
-
-        <div class="sfm-grid-2">
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>📍 Törzshelyeid</h4></div>
-                <div class="sfm-list">${locHtml || empty}</div>
-            </div>
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>🎖️ Rekordok</h4></div>
-                <div class="sfm-records">${recordsHtml + bigDayHtml || empty}</div>
-            </div>
-        </div>
-
-        ${ratersHtml}
-
-        <div class="sfm-section">
-            <div class="sfm-section-head"><h4>📈 Részletes grafikonok</h4></div>
-            <div class="sfm-charts">
-                <div class="sfm-chart-card wide"><div class="sfm-chart-title">Aktivitás az időszakban</div><div class="sfm-canvas-wrap"><canvas id="recapChartTimeline"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Pontszám-eloszlás</div><div class="sfm-canvas-wrap"><canvas id="recapChartScores"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Stílus-megoszlás</div><div class="sfm-canvas-wrap"><canvas id="recapChartTypes"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Mely napokon?</div><div class="sfm-canvas-wrap"><canvas id="recapChartDow"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Mely órákban?</div><div class="sfm-canvas-wrap"><canvas id="recapChartHours"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Érzékszervi profil</div><div class="sfm-canvas-wrap"><canvas id="recapChartSensory"></canvas></div></div>
-            </div>
-        </div>
-
-        ${insightsHtml}
-
-        ${shareCardHtml}
-    </div>`;
+            ${shareCardHtml(R, periodName, range)}`;
 
         setupRecapReveal(container, R);
     }
 
+    // Letölthető kártya. Csak sima színeket használ, mert a képmentő (html2canvas) mást nem ismer
+    function shareCardHtml(
+        { count, avgScore, estLiters, topBeers, topTypes, topLocations, records, ...R },
+        periodName,
+        range
+    ) {
+        const [best] = topBeers;
+        const rows = [
+            ['Kedvenc', `${best.name}, ${formatNumber(best.avg, 1)}`],
+            ['Top stílus', topTypes[0].name],
+            ['Törzshely', topLocations[0].name],
+            records.strongest && ['Legerősebb', `${formatNumber(records.strongest.abv, 1)}%`]
+        ].filter(Boolean);
+        return `
+            <div class="share-card" id="recapShareCard">
+                <div class="share-head"><b>${escapeHtml(periodName)} visszatekintő</b><span>${range}</span></div>
+                <div class="share-main">
+                    <div class="share-nums">
+                        <div><b>${count}</b>kóstolás</div>
+                        <div><b>${formatNumber(avgScore, 2)}</b>átlagpont</div>
+                        <div><b>${formatNumber(estLiters, 1)} l</b>becsült mennyiség</div>
+                    </div>
+                    ${SorUi.glass(best.avg, best.glass, { flat: true })}
+                </div>
+                ${rows.map(([label, value]) => `<div class="share-row"><span>${label}</span><b>${escapeHtml(value)}</b></div>`).join('')}
+                <div class="share-foot"><span>${R.uniqueTypes} stílus, ${R.uniqueLocations} helyszín, ${R.activeDays} aktív nap</span><b>Sörapp</b></div>
+            </div>`;
+    }
+
     // --- Grafikonok (csak akkor épülnek fel, amikor a felhasználó odagörget) ---
-    function recapChartTheme() {
-        const css = getComputedStyle(document.documentElement);
-        const readVar = (name) => css.getPropertyValue(name).trim();
-        return {
-            accent: readVar('--accent-color') || readVar('--accent') || '#8a73ff',
-            gold: readVar('--gold') || '#fcd34d'
-        };
-    }
-
-    function hexToRgba(color, alpha) {
-        if (!color.startsWith('#')) return color;
-        let hex = color.slice(1);
-        if (hex.length === 3) hex = [...hex].map((char) => char + char).join('');
-        const n = parseInt(hex, 16);
-        return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
-    }
-
-    const RECAP_TICK = '#b9b9cc';
-    const RECAP_GRID = 'rgba(255,255,255,0.08)';
-    const RECAP_PALETTE = ['#8a73ff', '#22d3ee', '#f472b6', '#fcd34d', '#34d399', '#fb923c', '#60a5fa', '#f87171'];
-    const RECAP_AXIS_OPTIONS = {
-        animation: { duration: 1100, easing: 'easeOutQuart' },
-        plugins: HIDDEN_LEGEND,
-        scales: {
-            y: { beginAtZero: true, ticks: { color: RECAP_TICK, precision: 0 }, grid: { color: RECAP_GRID } },
-            x: { ticks: { color: RECAP_TICK, maxRotation: 0, autoSkip: true }, grid: { display: false } }
-        }
-    };
-
-    const recapBarChart = (labels, data, backgroundColor, borderRadius) => ({
+    const recapBarChart = (labels, data, color = '#ffb81c') => ({
         type: 'bar',
         labels,
-        dataset: { data, backgroundColor, borderRadius },
-        options: RECAP_AXIS_OPTIONS
+        dataset: { label: 'Kóstolás', data, backgroundColor: color, borderRadius: 8 },
+        options: {
+            scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis({ maxRotation: 0 }) },
+            plugins: HIDDEN_LEGEND
+        }
     });
 
     const RECAP_CHARTS = {
-        recapChartTimeline: ({ timeline }, { accent }) => ({
+        recapChartTimeline: ({ timeline }) => ({
             type: 'line',
             labels: timeline.map((step) => step.label),
-            dataset: {
-                label: 'Kóstolások',
-                data: timeline.map((step) => step.count),
-                borderColor: accent,
-                backgroundColor: ({ chart }) => {
-                    const gradient = chart.ctx.createLinearGradient(0, 0, 0, 200);
-                    gradient.addColorStop(0, hexToRgba(accent, 0.45));
-                    gradient.addColorStop(1, hexToRgba(accent, 0));
-                    return gradient;
-                },
-                fill: true,
-                tension: 0.4,
-                pointRadius: 3,
-                pointBackgroundColor: accent
-            },
-            options: RECAP_AXIS_OPTIONS
+            dataset: { label: 'Kóstolás', data: timeline.map((step) => step.count), ...lineStyle('#ffb81c') },
+            options: {
+                scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis({ maxRotation: 0 }) },
+                plugins: HIDDEN_LEGEND
+            }
         }),
-        recapChartScores: ({ scoreBins }, { gold }) =>
+        recapChartScores: ({ scoreBins }) =>
             recapBarChart(
                 scoreBins.map((_, i) => i + 1),
-                scoreBins,
-                scoreBins.map((_, i) => hexToRgba(gold, 0.32 + i * 0.06)),
-                5
+                scoreBins
             ),
         recapChartTypes: ({ topTypes }) => {
             const types = topWithOthers(
                 topTypes.map(({ name, count }) => [name, count]),
-                7
+                6
             );
             return {
                 type: 'doughnut',
                 labels: labelsOf(types),
-                dataset: { data: valuesOf(types), backgroundColor: RECAP_PALETTE, borderWidth: 0 },
-                options: {
-                    cutout: '60%',
-                    animation: { animateRotate: true, animateScale: true, duration: 1100 },
-                    plugins: {
-                        legend: {
-                            position: 'right',
-                            labels: { color: RECAP_TICK, boxWidth: 12, padding: 8, font: { size: 11 } }
-                        }
-                    }
-                }
+                dataset: doughnutDataset(valuesOf(types)),
+                options: { cutout: '58%', plugins: sideLegend() }
             };
         },
-        recapChartDow: ({ dow }, { accent }) =>
-            recapBarChart(['Hét', 'Kedd', 'Sze', 'Csü', 'Pén', 'Szo', 'Vas'], dow, hexToRgba(accent, 0.6), 5),
+        recapChartDow: ({ dow }) => recapBarChart(WEEKDAYS, dow, '#ee7a12'),
         recapChartHours: ({ hours }) =>
             recapBarChart(
                 hours.map((_, i) => i),
                 hours,
-                hexToRgba('#22d3ee', 0.55),
-                3
+                CHART_BLUE
             ),
-        recapChartSensory: ({ sensory }, { accent }) => ({
+        recapChartSensory: ({ sensory }) => ({
             type: 'radar',
-            labels: ['Külalak 👀', 'Illat 👃', 'Íz 👅'],
+            labels: SENSES.map(({ label }) => label),
             dataset: {
-                data: [sensory.look, sensory.smell, sensory.taste],
-                backgroundColor: hexToRgba(accent, 0.2),
-                borderColor: accent,
-                pointBackgroundColor: '#fff',
-                pointRadius: 4
+                label: 'Átlag',
+                data: SENSES.map(({ field }) => Number(sensory[field].toFixed(2))),
+                ...lineStyle(CHART_BLUE)
             },
-            options: {
-                animation: { duration: 1100 },
-                plugins: HIDDEN_LEGEND,
-                scales: {
-                    r: {
-                        min: 0,
-                        max: 10,
-                        ticks: { stepSize: 2, color: RECAP_TICK, backdropColor: 'transparent' },
-                        grid: { color: RECAP_GRID },
-                        angleLines: { color: RECAP_GRID },
-                        pointLabels: { color: RECAP_TICK, font: { size: 12 } }
-                    }
-                }
-            }
+            options: { scales: { r: radarAxis() }, plugins: HIDDEN_LEGEND }
         })
     };
 
     function buildRecapChart(canvasId, recap) {
         if (!$(canvasId) || charts[canvasId]) return;
-        drawChart(canvasId, RECAP_CHARTS[canvasId](recap, recapChartTheme()));
+        drawChart(canvasId, RECAP_CHARTS[canvasId](recap));
+    }
+
+    // Világos/sötét váltáskor a már látható grafikonok új színekkel
+    function redrawRecapCharts() {
+        Object.keys(RECAP_CHARTS)
+            .filter((canvasId) => charts[canvasId])
+            .forEach((canvasId) => {
+                destroyChart(canvasId);
+                buildRecapChart(canvasId, lastRecap.data);
+            });
     }
 
     // --- Görgetésre megjelenő kártyák, felpörgő számok ---
-    const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let recapObserver = null;
 
     function setupRecapReveal(container, recap) {
         recapObserver?.disconnect();
 
-        const targets = [
-            ...container.querySelectorAll('.sfm-hero, .sfm-kpi, .sfm-section, .sfm-chart-card, .sfm-insight')
-        ].filter((el) => !el.querySelector('.sfm-charts')); // a grafikonok kártyánként jelennek meg
+        const targets = [...container.querySelectorAll('.lead, .kpi-card, .panel')];
 
         const reveal = (el) => {
             if (el.classList.contains('in')) return;
             el.classList.add('in');
-            el.querySelectorAll('.sfm-num').forEach(countUp);
-            const canvas = el.matches('.sfm-chart-card') && el.querySelector('canvas');
+            el.querySelectorAll('[data-count]').forEach(countUp);
+            const canvas = el.querySelector('canvas');
             if (canvas) buildRecapChart(canvas.id, recap);
         };
 
-        if (prefersReducedMotion()) {
+        if (SorUi.prefersCalm()) {
             targets.forEach(reveal);
             return;
         }
 
-        targets.forEach((el) => el.classList.add('sfm-reveal'));
-        container.querySelectorAll('.sfm-kpi').forEach((el, i) => (el.style.transitionDelay = `${i * 55}ms`));
+        targets.forEach((el) => el.classList.add('recap-reveal'));
+        container.querySelectorAll('.kpi-card').forEach((el, i) => (el.style.transitionDelay = `${i * 55}ms`));
 
         recapObserver = new IntersectionObserver(
             (entries, observer) => {
@@ -2623,18 +2677,19 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => targets.filter((el) => el.isConnected).forEach(reveal), 2800);
     }
 
-    // Szám felpörgetése 0-ról a végértékre ("7.25", "12 L", "5.3%")
+    // Szám felpörgetése 0-ról a végértékre ("7,25", "12 l", "5,3%")
     function countUp(el) {
         const finalText = el.textContent.trim();
-        const match = finalText.match(/^(\d+(?:\.(\d+))?)(.*)$/);
-        if (!match || prefersReducedMotion()) return;
+        const match = finalText.match(/^(\d+(?:,(\d+))?)(.*)$/);
+        if (!match || SorUi.prefersCalm()) return;
         const [, number, decimals = '', suffix] = match;
         const startTime = performance.now();
 
         const step = (now) => {
             const progress = Math.min(1, Math.max(0, (now - startTime) / 900));
             const eased = 1 - (1 - progress) ** 3;
-            el.textContent = progress < 1 ? (number * eased).toFixed(decimals.length) + suffix : finalText;
+            el.textContent =
+                progress < 1 ? formatNumber(toNumber(number) * eased, decimals.length) + suffix : finalText;
             if (progress < 1) requestAnimationFrame(step);
         };
         requestAnimationFrame(step);
@@ -2644,12 +2699,23 @@ document.addEventListener('DOMContentLoaded', () => {
     async function saveElementAsImage(element, fileName, backgroundColor) {
         if (typeof html2canvas === 'undefined') return showError('A képmentő könyvtár nem töltött be.');
         try {
-            const canvas = await html2canvas(element, { backgroundColor, scale: 2, useCORS: true });
+            const canvas = await html2canvas(element, {
+                backgroundColor,
+                scale: 2,
+                useCORS: true,
+                // a másolatban újraindulnának a beúszó animációk, és üres lenne a kép
+                onclone: (copy) => {
+                    const still = copy.createElement('style');
+                    still.textContent =
+                        '*, ::before, ::after { animation: none !important; transition: none !important; }';
+                    copy.head.append(still);
+                }
+            });
             const link = document.createElement('a');
             link.download = fileName;
             link.href = canvas.toDataURL('image/png');
             link.click();
-            showSuccess('Kép elmentve! 📸');
+            showSuccess('Kép elmentve!');
         } catch (error) {
             console.error(error);
             showError('Nem sikerült a kép mentése.');
@@ -2661,9 +2727,11 @@ document.addEventListener('DOMContentLoaded', () => {
     window.downloadRecap = async function () {
         const story = $('storyContainer');
         // A kezelőgombok ne kerüljenek rá a képre
-        const controls = story.querySelectorAll('.story-actions, .story-nav-left, .story-nav-right');
+        const controls = story.querySelectorAll(
+            '.story-actions, .story-nav-left, .story-nav-right, .story-fullscreen-btn'
+        );
         controls.forEach((el) => (el.style.display = 'none'));
-        await saveElementAsImage(story, `sor-recap-${new Date().getFullYear()}.png`, '#10002b');
+        await saveElementAsImage(story, `sor-recap-${new Date().getFullYear()}.png`, null);
         controls.forEach((el) => (el.style.display = ''));
     };
 
@@ -2677,11 +2745,11 @@ document.addEventListener('DOMContentLoaded', () => {
         closeRecapStory();
         const overlay = document.createElement('div');
         overlay.id = 'recapStoryOverlay';
-        overlay.className = 'sfm-story-overlay';
         overlay.innerHTML = `
-            <div class="sfm-story-stage">${storyHtml(calculateStoryStats(lastRecap.beers), lastRecap.title)}</div>
-            <button type="button" class="sfm-story-close" onclick="closeRecapStory()">✕</button>`;
+            ${storyHtml(calculateStoryStats(lastRecap.beers), lastRecap.title)}
+            <button type="button" class="icb story-close" onclick="closeRecapStory()" aria-label="Bezárás">${SorUi.icon('x')}</button>`;
         document.body.appendChild(overlay);
+        document.addEventListener('keydown', handleStoryKeys);
         startStory(0);
     };
 
@@ -2690,7 +2758,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isFullscreen()) document.exitFullscreen?.();
         document.body.appendChild(beerCursor); // teljes képernyőn a story-ba került
         $('recapStoryOverlay')?.remove();
+        document.removeEventListener('keydown', handleStoryKeys);
     };
+
+    function handleStoryKeys({ key }) {
+        if (key === 'Escape') closeRecapStory();
+        else if (key === 'ArrowRight') nextSlide();
+        else if (key === 'ArrowLeft') prevSlide();
+    }
 
     window.startStory = (index) => showSlide(index);
     window.nextSlide = () => showSlide(currentSlide + 1);
@@ -2732,7 +2807,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // A kurzor csak akkor látszik teljes képernyőn, ha a kinagyított elemen belül van
     function handleFullscreenChange() {
         const button = document.querySelector('.story-fullscreen-btn');
-        if (button) button.textContent = isFullscreen() ? '✕' : '⛶';
+        if (button) button.innerHTML = SorUi.icon(isFullscreen() ? 'x' : 'expand');
         ((isFullscreen() && $('storyContainer')) || document.body).appendChild(beerCursor);
     }
     document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -2740,205 +2815,151 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function calculateStoryStats(beers) {
         const count = beers.length;
-        const average = (field, digits) => (sumBy(beers, (beer) => toNumber(beer[field])) / count).toFixed(digits);
-        const describe = (beer) => ({ name: itemName(beer), score: toNumber(beer.totalScore), abv: itemAbv(beer) });
+        const average = (field) => sumBy(beers, (beer) => toNumber(beer[field])) / count;
+        const describe = (beer) => ({
+            name: itemName(beer),
+            score: toNumber(beer.avg),
+            abv: itemAbv(beer),
+            look: SorUi.lookOf(beer)
+        });
 
         const byScore = [...beers].sort((a, b) => toNumber(b.totalScore) - toNumber(a.totalScore));
         const dates = beers.map((beer) => parseBeerDate(beer.date)).filter(Boolean);
         const weekend = dates.filter(isWeekend).length;
         const avgHour = dates.length ? Math.floor(sumBy(dates, (date) => date.getHours()) / dates.length) : 18;
 
-        let timeLabel = 'Délutáni lazító 🌇';
-        if (avgHour < 12) timeLabel = 'Reggeli korhely 🍳';
-        else if (avgHour >= 22) timeLabel = 'Éjszakai bagoly 🦉';
-        else if (avgHour >= 18) timeLabel = 'Esti ínyenc 🌙';
+        let timeLabel = 'Délutáni lazító';
+        if (avgHour < 12) timeLabel = 'Reggeli korhely';
+        else if (avgHour >= 22) timeLabel = 'Éjszakai bagoly';
+        else if (avgHour >= 18) timeLabel = 'Esti ínyenc';
 
         return {
             count,
-            avg: average('totalScore', 2),
-            estLiters: (count * 0.5).toFixed(1),
+            avg: average('avg'),
+            estLiters: count * 0.5,
+            top: byScore.slice(0, 3).map(describe),
             best: describe(byScore[0]),
             worst: describe(byScore[count - 1]),
             strongest: describe(maxBy(beers, itemAbv)),
             favType: rankedCounts(beers, recapItemStyle)[0][0],
             favPlace: rankedCounts(beers, (beer) => beer.location || 'Ismeretlen')[0][0],
             timing: { weekend, weekday: dates.length - weekend, avgHour, label: timeLabel },
-            senses: { look: average('look', 1), smell: average('smell', 1), taste: average('taste', 1) }
+            senses: SENSES.map(({ field, label }) => ({ label, value: average(field) }))
         };
     }
 
-    function storyHtml(data, periodName) {
-        const { weekend, weekday } = data.timing;
-        const dayPct = (days) => (weekend + weekday > 0 ? (days / (weekend + weekday)) * 100 : 50);
-        const senseRow = (icon, value) => `
-            <div class="sense-row">
-                <span class="sense-icon">${icon}</span>
-                <div class="sense-track"><div class="sense-fill" style="width: ${value * 10}%"></div></div>
-                <span class="sense-val">${value}</span>
-            </div>`;
+    /* A diák [háttérszín, betűszín, tartalom] hármasok. Itt is csak sima színek lehetnek,
+       mert az utolsó dia képként menthető (lásd a megosztókártyát). */
+    function storySlides(data, periodName) {
+        const one = (n) => formatNumber(n, 1);
+        const { weekend, weekday, avgHour, label } = data.timing;
+        const dayShare = (days) => (weekend + weekday > 0 ? (days / (weekend + weekday)) * 100 : 50);
+        const glass = ({ score, look }) => SorUi.glass(score, look, { flat: true });
+        const three = (columns) => `<div class="story-three">${columns.join('')}</div>`;
+        const [DARK, CREAM] = ['#26120a', '#ffefd2'];
 
-        return `
-<div class="recap-story-container" id="storyContainer">
-    <button class="story-fullscreen-btn" onclick="toggleFullscreen()">⛶</button>
-
-    <div class="story-progress-container">
-        ${'<div class="story-progress-bar"><div class="story-progress-fill"></div></div>'.repeat(STORY_SLIDES)}
-    </div>
-
-    <div class="story-nav-left" onclick="prevSlide()"></div>
-    <div class="story-nav-right" onclick="nextSlide()"></div>
-
-    <div class="story-slide active bg-gradient-1" id="slide-0">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">Itt a ${escapeHtml(periodName)}!</h3>
-            <p class="story-text">Nézzük meg, mit műveltél...</p>
-            <div style="font-size: 5rem; margin: 30px;">🎬</div>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-2" id="slide-1">
-        <div class="slide-anim-up">
-            <h3 class="story-title">Nem voltál szomjas!</h3>
-            <div class="story-big-number">${data.count}</div>
-            <p class="story-text">tételt kóstoltál meg.</p>
-            <br>
-            <p class="story-highlight" style="font-size: 1rem; color: #aaa;">Ez kb. <b>${data.estLiters} liter</b> folyadék! 🌊</p>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-3" id="slide-2">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">A "Fejbevágó" 🥊</h3>
-            <p class="story-text">A legerősebb tétel amit ittál:</p>
-            <div style="font-size: 4rem; font-weight: 800; color: #e74c3c; margin: 20px 0;">
-                ${data.strongest.abv}%
-            </div>
-            <p class="story-highlight">${escapeHtml(data.strongest.name)}</p>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-4" id="slide-3">
-        <div class="slide-anim-up">
-            <h3 class="story-title">A Törzshelyed 📍</h3>
-            <p class="story-text">Legtöbbször itt jártál:</p>
-            <div class="fame-card" style="margin-top: 30px; transform: scale(1.2);">
-                <div class="fame-user"><span class="fame-avatar">🏠</span></div>
-                <div class="fame-name" style="font-size: 1.5rem;">${escapeHtml(data.favPlace)}</div>
-            </div>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-1" id="slide-4">
-        <h3 class="story-title">Mikor ittál?</h3>
-        <div class="story-vs-container">
-            <div class="story-vs-side">
-                <div class="vs-value">${weekday}</div>
-                <div class="vs-bar" style="height: ${dayPct(weekday)}%; background: #3498db;"></div>
-                <div class="vs-label">Hétköznap</div>
-            </div>
-            <div class="story-vs-side">
-                <div class="vs-value">${weekend}</div>
-                <div class="vs-bar" style="height: ${dayPct(weekend)}%; background: #e74c3c;"></div>
-                <div class="vs-label">Hétvége</div>
-            </div>
-        </div>
-        <p class="story-text slide-anim-up" style="margin-top: 20px;">
-            ${weekend > weekday ? 'Igazi hétvégi harcos vagy! 🎉' : 'A munkanapok sem akadályoztak! 👔'}
-        </p>
-    </div>
-
-    <div class="story-slide bg-gradient-2" id="slide-5">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">Az órád szerint...</h3>
-            <div class="time-display">
-                ${data.timing.avgHour}:00
-            </div>
-            <p class="story-text">Ez az átlagos kóstolási időd.</p>
-            <div class="story-highlight" style="font-size: 1.5rem; margin-top: 20px;">
-                ${data.timing.label}
-            </div>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-4" id="slide-6">
-        <h3 class="story-title">Ízvilág Elemzés 🧬</h3>
-        <div class="sense-bar-container slide-anim-up">
-            ${senseRow('👀', data.senses.look)}
-            ${senseRow('👃', data.senses.smell)}
-            ${senseRow('👅', data.senses.taste)}
-        </div>
-        <p class="story-text" style="font-size: 0.9rem; color: #aaa;">(Átlagos pontszámok 0-10)</p>
-    </div>
-
-    <div class="story-slide bg-gradient-3" id="slide-7">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">Ezt nem szeretted... 🤢</h3>
-            <div class="shame-card">
-                <div class="shame-title">${escapeHtml(data.worst.name)}</div>
-                <div class="shame-score">${data.worst.score}</div>
-                <div style="color: #555; font-style: italic;">Pontszám</div>
-            </div>
-            <p class="story-text">Reméljük, azóta ittál jobbat!</p>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-1" id="slide-8">
-        <div class="slide-anim-pop">
-            <h3 class="story-title" style="color: #ffd700;">👑 A Király 👑</h3>
-            <p class="story-text">Ez vitte a prímet:</p>
-            <div style="font-size: 5rem; margin: 10px 0;">🍺</div>
-            <span class="story-highlight" style="font-size: 2rem; line-height: 1.2;">
-                ${escapeHtml(data.best.name)}
-            </span>
-            <div class="recap-stat-value" style="color: #ffd700; margin-top: 15px;">
-                ${data.best.score} ⭐
-            </div>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-2" id="slide-9" style="z-index: 30;"> 
-        <h3 class="story-title">Összegzés</h3>
-        
-        <div class="story-summary-grid" id="captureTarget" style="padding: 15px; border: 1px solid rgba(255,255,255,0.2); border-radius: 15px;">
-            <div class="summary-item">
-                <span class="summary-label">Mennyiség</span>
-                <span class="summary-value">${data.count} db</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-label">Átlag</span>
-                <span class="summary-value" style="color: #ffd700;">${data.avg}</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-label">Top Hely</span>
-                <span class="summary-value" style="font-size: 0.9rem;">${escapeHtml(data.favPlace)}</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-label">Top Típus</span>
-                <span class="summary-value" style="font-size: 0.9rem;">${escapeHtml(data.favType)}</span>
-            </div>
-            <div class="summary-item" style="grid-column: 1/-1; background: rgba(255,215,0,0.1); border: 1px solid #ffd700;">
-                <span class="summary-label" style="color: #ffd700;">🏆 A Kedvenc</span>
-                <span class="summary-value">${escapeHtml(data.best.name)}</span>
-            </div>
-        </div>
-        
-        <div class="story-actions">
-            <button class="story-btn btn-restart" onclick="startStory(0)">Újra ⟳</button>
-            <button class="story-btn btn-download" onclick="downloadRecap()">Kép Mentése 📥</button>
-        </div>
-    </div>
-</div>
-        `;
+        return [
+            [
+                '#ffbf1f',
+                DARK,
+                `<h3>${escapeHtml(periodName)} visszatekintő</h3>${three(data.top.map((beer) => `<div>${glass(beer)}</div>`))}<p>Nézzük, mi minden került a poharadba.</p>`
+            ],
+            [
+                '#2a3bff',
+                '#ffffff',
+                `<h3>Nem voltál szomjas!</h3><div class="story-big-number">${data.count}</div><p>tételt kóstoltál, ez nagyjából <b>${one(data.estLiters)} liter</b>.</p>`
+            ],
+            [
+                '#cf2342',
+                '#ffffff',
+                `<h3>A legerősebb, amit ittál</h3><div class="story-big-number">${formatNumber(data.strongest.abv)}%</div><p>${escapeHtml(data.strongest.name)}</p>`
+            ],
+            [
+                '#f3dcb2',
+                DARK,
+                `<h3>A törzshelyed</h3><div class="story-name">${escapeHtml(data.favPlace)}</div><p>Itt kóstoltál a legtöbbször.</p>`
+            ],
+            [
+                '#3a1609',
+                CREAM,
+                `<h3>Mikor ittál?</h3>
+                <div class="story-vs">
+                    <div><b>${weekday}</b><i style="height: ${dayShare(weekday)}%; background: #ffbf1f"></i>Hétköznap</div>
+                    <div><b>${weekend}</b><i style="height: ${dayShare(weekend)}%; background: #ff7a5c"></i>Hétvége</div>
+                </div>
+                <p>${weekend > weekday ? 'Igazi hétvégi harcos vagy!' : 'A munkanapok sem akadályoztak!'}</p>`
+            ],
+            [
+                '#ff7a5c',
+                DARK,
+                `<h3>${label}</h3><div class="story-big-number">${avgHour}:00</div><p>Átlagosan ekkor kóstolsz.</p>`
+            ],
+            [
+                '#5ec2b0',
+                DARK,
+                `<h3>Mire adsz sok pontot?</h3>${three(data.senses.map(({ label: sense, value }) => `<div>${SorUi.glass(value, data.best.look, { flat: true, form: 'pint' })}<b>${one(value)}</b>${sense}</div>`))}<p>Átlagok 0 és 10 között.</p>`
+            ],
+            [
+                '#5e2a12',
+                CREAM,
+                `<h3>Ezt nem szeretted</h3>${glass(data.worst)}<div class="story-name">${escapeHtml(data.worst.name)}</div><p>${one(data.worst.score)} pont. Reméljük, azóta ittál jobbat!</p>`
+            ],
+            [
+                '#ffbf1f',
+                DARK,
+                `<h3>És a győztes:</h3>${glass(data.best)}<div class="story-name">${escapeHtml(data.best.name)}</div><p>${one(data.best.score)} ponttal.</p>`
+            ],
+            [
+                '#3a1609',
+                CREAM,
+                `<h3>Összegzés</h3>
+                ${three(data.top.map((beer) => `<div>${glass(beer)}<b>${one(beer.score)}</b>${escapeHtml(beer.name)}</div>`))}
+                <div class="story-summary" id="captureTarget">
+                    ${[
+                        ['Mennyiség', `${data.count} db`],
+                        ['Átlag', formatNumber(data.avg, 2)],
+                        ['Top hely', data.favPlace],
+                        ['Top típus', data.favType]
+                    ]
+                        .map(([name, value]) => `<div><span>${name}</span><b>${escapeHtml(value)}</b></div>`)
+                        .join('')}
+                </div>
+                <div class="story-actions">
+                    <button type="button" onclick="startStory(0)">${SorUi.icon('refresh')}Újra</button>
+                    <button type="button" onclick="downloadRecap()">${SorUi.icon('download')}Kép mentése</button>
+                </div>`
+            ]
+        ];
     }
+
+    const storyHtml = (data, periodName) => `
+        <div class="recap-story-container" id="storyContainer">
+            <div class="story-progress-container">
+                ${'<div class="story-progress-bar"><div class="story-progress-fill"></div></div>'.repeat(STORY_SLIDES)}
+            </div>
+            <button type="button" class="story-nav-left" onclick="prevSlide()" aria-label="Előző dia"></button>
+            <button type="button" class="story-nav-right" onclick="nextSlide()" aria-label="Következő dia"></button>
+            <button type="button" class="icb story-fullscreen-btn" onclick="toggleFullscreen()" aria-label="Teljes képernyő">${SorUi.icon('expand')}</button>
+            ${storySlides(data, periodName)
+                .map(
+                    ([background, color, content], i) =>
+                        `<div class="story-slide ${color === '#26120a' ? '' : 'on-dark'}" id="slide-${i}" style="background: ${background}; color: ${color}">${content}</div>`
+                )
+                .join('')}
+        </div>`;
 
     // ============================================================
     // LEBEGŐ (+) GOMB, SEGÍTSÉG, DOKUMENTUMOK
     // ============================================================
 
     const fabContainer = $('fabContainer');
-    const closeFabMenu = () => fabContainer.classList.remove('active');
+    function toggleFabMenu(isOpen) {
+        fabContainer.classList.toggle('active', isOpen);
+        $('fabMainBtn').setAttribute('aria-expanded', isOpen);
+    }
+    const closeFabMenu = () => toggleFabMenu(false);
 
-    $('fabMainBtn').addEventListener('click', () => fabContainer.classList.toggle('active'));
+    $('fabMainBtn').addEventListener('click', () => toggleFabMenu(!fabContainer.classList.contains('active')));
     document.addEventListener('click', (e) => {
         if (!fabContainer.contains(e.target)) closeFabMenu();
     });
@@ -2947,7 +2968,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const userData = getUserData();
         $('supportName').value = userData?.name || '';
         $('supportEmail').value = userData?.email || '';
-        $('supportEmailGroup').style.display = userData ? 'none' : 'block'; // belépve már ismerjük a címet
+        $('supportEmailGroup').hidden = Boolean(userData); // belépve már ismerjük a címet
         closeFabMenu();
         openModal('supportModal');
     };
@@ -2972,7 +2993,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 },
                 { auth: false }
             );
-            showSuccess('Üzeneted elküldve! Hamarosan válaszolunk. 📧');
+            showSuccess('Üzeneted elküldve! Hamarosan válaszolunk.');
             closeSupportModal();
         } catch (error) {
             showError(error.message || 'Nem sikerült elküldeni az üzenetet.');
@@ -3000,29 +3021,34 @@ document.addEventListener('DOMContentLoaded', () => {
     // TOPLISTA ÉS PUBLIKUS PROFILOK
     // ============================================================
 
-    const MEDALS = ['🥇', '🥈', '🥉'];
+    const PODIUM_LOOKS = ['Lager', 'IPA', 'Ale']; // a dobogós korsók színe
     const MIN_RATINGS_FOR_AVG = 3; // ennél kevesebb értékeléssel átlag szerint hátra kerül
 
+    // value: a rangsor alapja (a sávok hosszát is ez adja), unit: a szám melletti felirat
     const LEADERBOARD_SORTS = {
         total: {
             compare: (a, b) => b.totalCount - a.totalCount || b.avgScore - a.avgScore,
-            metric: (user) => `🍻 ${user.totalCount} db`
+            value: (user) => user.totalCount,
+            unit: () => 'értékelés'
         },
         avg: {
             compare: (a, b) =>
                 (b.totalCount >= MIN_RATINGS_FOR_AVG) - (a.totalCount >= MIN_RATINGS_FOR_AVG) ||
                 b.avgScore - a.avgScore ||
                 b.totalCount - a.totalCount,
-            metric: (user) => `⭐ ${Number(user.avgScore).toFixed(2)} <small>(${user.totalCount} db)</small>`
+            value: (user) => Number(Number(user.avgScore).toFixed(2)),
+            unit: (user) => `${user.totalCount} értékelésből`
         },
         streak: {
             compare: (a, b) =>
                 b.longestStreak - a.longestStreak || b.currentStreak - a.currentStreak || b.totalCount - a.totalCount,
-            metric: (user) => `🔥 ${user.longestStreak} hét`
+            value: (user) => user.longestStreak,
+            unit: () => 'hetes széria'
         },
         achievements: {
             compare: (a, b) => b.achievementCount - a.achievementCount || b.totalCount - a.totalCount,
-            metric: (user) => `🏆 ${user.achievementCount} db`
+            value: (user) => user.achievementCount,
+            unit: () => 'kupak'
         }
     };
 
@@ -3046,8 +3072,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!silent) {
             showSuccess(
                 enabled
-                    ? 'Publikus profil bekapcsolva! Mostantól szerepelsz a toplistán. 🏅'
-                    : 'Publikus profil kikapcsolva. Lekerültél a toplistáról. 🔒'
+                    ? 'Nyilvános profil bekapcsolva! Mostantól szerepelsz a toplistán.'
+                    : 'Nyilvános profil kikapcsolva. Lekerültél a toplistáról.'
             );
         }
         renderLeaderboard();
@@ -3064,16 +3090,18 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (error) {
             console.error('Toplista betöltési hiba:', error);
             const message = error.message || 'Nem sikerült betölteni a toplistát.';
-            $('leaderboardList').innerHTML = `<p class="lb-empty">⚠️ ${escapeHtml(message)}</p>`;
+            $('leaderboardList').innerHTML = `<p class="empty">${escapeHtml(message)}</p>`;
         }
     }
 
     function renderLeaderboard() {
-        const { compare, metric } = LEADERBOARD_SORTS[$('leaderboardSortSelector').value] || LEADERBOARD_SORTS.total;
+        const { compare, value, unit } =
+            LEADERBOARD_SORTS[$('leaderboardSortSelector').value] || LEADERBOARD_SORTS.total;
         const sorted = [...leaderboardData].sort(compare);
-        const meTag = (user) => (user.isMe ? ' <span class="lb-me-tag">Te</span>' : '');
+        const highest = Math.max(1, ...sorted.map(value));
+        const displayName = (user) => escapeHtml(user.name) + (user.isMe ? ' (Te)' : '');
         const cardAttributes = (user) =>
-            `onclick="openPublicProfile(${toJsArg(user.publicId)})" title="Profil megtekintése"`;
+            `type="button" onclick="openPublicProfile(${toJsArg(user.publicId)})" title="Profil megtekintése"`;
 
         $('leaderboardPrivacyNote').style.display = isMyProfilePublic() ? 'none' : 'flex';
 
@@ -3081,80 +3109,75 @@ document.addEventListener('DOMContentLoaded', () => {
             .slice(0, 3)
             .map(
                 (user, i) => `
-            <div class="podium-spot podium-rank-${i + 1} ${user.isMe ? 'is-me' : ''}" ${cardAttributes(user)}>
-                <div class="podium-medal">${MEDALS[i]}</div>
-                <div class="podium-avatar">${escapeHtml(nameInitial(user.name))}</div>
-                <div class="podium-name">${escapeHtml(user.name)}${meTag(user)}</div>
-                ${user.badge ? `<div class="podium-badge">${escapeHtml(user.badge)}</div>` : ''}
-                <div class="podium-metric">${metric(user)}</div>
-            </div>`
+            <button class="podium-spot podium-rank-${i + 1} ${user.isMe ? 'is-me' : ''}" ${cardAttributes(user)}>
+                <div class="num">${formatNumber(value(user))}<small>${unit(user)}</small></div>
+                ${SorUi.glass(9.6, PODIUM_LOOKS[i])}
+                <h3>${displayName(user)}</h3>
+                <p>${i + 1}. hely${user.badge ? `, ${escapeHtml(user.badge)}` : ''}</p>
+            </button>`
             )
             .join('');
 
         if (sorted.length === 0) {
             $('leaderboardList').innerHTML =
-                '<p class="lb-empty">Még senki sem szerepel a toplistán. Értékelj egy sört, és tiéd lehet az első hely! 🍺</p>';
+                '<p class="empty">Még senki sem szerepel a toplistán. Értékelj egy sört, és tiéd lehet az első hely!</p>';
             return;
         }
         $('leaderboardList').innerHTML = sorted
             .slice(3)
             .map(
                 (user, i) => `
-            <div class="lb-row ${user.isMe ? 'is-me' : ''}" ${cardAttributes(user)}>
+            <button class="lb-row ${user.isMe ? 'is-me' : ''}" ${cardAttributes(user)}>
                 <span class="lb-rank">${i + 4}.</span>
-                <span class="lb-avatar">${escapeHtml(nameInitial(user.name))}</span>
-                <span class="lb-name">
-                    ${escapeHtml(user.name)}${meTag(user)}
-                    ${user.badge ? `<span class="lb-badge">${escapeHtml(user.badge)}</span>` : ''}
-                </span>
-                <span class="lb-metric">${metric(user)}</span>
-            </div>`
+                <span class="lb-name">${displayName(user)}${user.badge ? `<small>${escapeHtml(user.badge)}</small>` : ''}</span>
+                <span class="tube"><i style="--w: ${(value(user) / highest) * 100}%; --i: ${i}"></i></span>
+                <span class="lb-metric">${formatNumber(value(user))}<small>${unit(user)}</small></span>
+            </button>`
             )
             .join('');
     }
 
     function publicProfileHtml({ stats, topBeers, topDrinks, isMe, isPublic }) {
-        const stat = (value, label) =>
-            `<div class="pp-stat"><span class="pp-stat-val">${value}</span><span class="pp-stat-label">${label}</span></div>`;
+        const stat = (value, label) => `<div class="kpi-card"><b>${value}</b><span>${label}</span></div>`;
         const fact = (label, value) =>
             value ? `<p class="pp-fact">${label}: <strong>${escapeHtml(value)}</strong></p>` : '';
-        const topList = (items, emptyText) =>
+        const topList = (items, lookOfType, emptyText) =>
             (items || [])
-                .map(
-                    (item, i) => `
-                <div class="pp-top-item">
-                    <span class="pp-top-rank">${MEDALS[i] || ''}</span>
-                    <span class="pp-top-name">${escapeHtml(item.name)}</span>
-                    <span class="pp-top-type">${escapeHtml(item.type)}</span>
-                    <span class="pp-top-score">${Number(item.avg).toFixed(2)}</span>
-                </div>`
+                .map((item) =>
+                    topItemHtml({
+                        name: item.name,
+                        look: lookOfType(item.type),
+                        score: item.avg,
+                        details: item.type,
+                        value: formatNumber(item.avg, 1)
+                    })
                 )
-                .join('') || `<p class="pp-empty">${emptyText}</p>`;
+                .join('') || `<p class="pp-fact">${emptyText}</p>`;
 
         return `
-            ${isMe && !isPublic ? '<div class="leaderboard-privacy-note" style="margin-bottom: 15px;"><span>🔒</span><span>A profilod jelenleg privát — ezt az előnézetet csak te látod.</span></div>' : ''}
-            <div class="pp-stats-grid">
-                ${stat(stats.totalCount, 'Értékelés')}
-                ${stat(`⭐ ${Number(stats.avgScore).toFixed(2)}`, 'Átlagpontszám')}
-                ${stat(`🔥 ${stats.currentStreak}`, 'Aktuális streak')}
-                ${stat(`🏆 ${stats.achievementCount}`, 'Eredmény')}
-                ${stat(`🍺 ${stats.beerCount}`, 'Sör')}
-                ${stat(`🍹 ${stats.drinkCount}`, 'Ital')}
+            ${isMe && !isPublic ? `<div class="notice">${SorUi.icon('lock')}<span>A profilod most rejtett, ezt az előnézetet csak te látod.</span></div>` : ''}
+            <div class="kpi-grid three">
+                ${stat(stats.totalCount, 'értékelés')}
+                ${stat(formatNumber(stats.avgScore, 2), 'átlagpont')}
+                ${stat(stats.currentStreak, 'hetes széria')}
+                ${stat(stats.achievementCount, 'kupak')}
+                ${stat(stats.beerCount, 'sör')}
+                ${stat(stats.drinkCount, 'ital')}
             </div>
             ${fact('Kedvenc típus', stats.favType)}
             ${fact('Kedvenc hely', stats.favLocation)}
             ${fact('Első értékelés', stats.firstDate)}
-            <h4 class="pp-section-title">🍺 Top sörök</h4>
-            ${topList(topBeers, 'Még nincs értékelt sör.')}
-            <h4 class="pp-section-title">🍹 Top italok</h4>
-            ${topList(topDrinks, 'Még nincs értékelt ital.')}`;
+            <h3>Top sörök</h3>
+            ${topList(topBeers, SorUi.beerLook, 'Még nincs értékelt sör.')}
+            <h3>Top italok</h3>
+            ${topList(topDrinks, SorUi.drinkLook, 'Még nincs értékelt ital.')}`;
     }
 
     window.openPublicProfile = async function (publicId) {
         const body = $('publicProfileBody');
         $('publicProfileName').textContent = 'Betöltés...';
         $('publicProfileBadge').textContent = '';
-        $('publicProfileAvatar').textContent = '🍺';
+        $('publicProfileAvatar').textContent = '';
         body.innerHTML = '<div class="recap-spinner"></div>';
         openModal('publicProfileModal');
         try {
@@ -3165,7 +3188,7 @@ document.addEventListener('DOMContentLoaded', () => {
             body.innerHTML = publicProfileHtml(profile);
         } catch (error) {
             $('publicProfileName').textContent = 'Hoppá!';
-            body.innerHTML = `<p class="lb-empty">⚠️ ${escapeHtml(error.message || 'A profil nem érhető el.')}</p>`;
+            body.innerHTML = `<p class="empty">${escapeHtml(error.message || 'A profil nem érhető el.')}</p>`;
         }
     };
     window.closePublicProfileModal = () => closeModal('publicProfileModal');
@@ -3202,7 +3225,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.dismissLeaderboardFeature = () => closeModal('featureAnnouncementModal');
     window.acceptLeaderboardFeature = async function () {
         dismissLeaderboardFeature();
-        showSuccess('Publikus profil bekapcsolva! Irány a Toplista! 🏅');
+        showSuccess('Nyilvános profil bekapcsolva! Irány a Toplista!');
         fireConfetti({ particleCount: 120, spread: 100, origin: { y: 0.6 }, zIndex: 10050 });
         await setPublicProfileOptIn(true, true); // megvárjuk, hogy a listán már szerepeljen
         document.querySelector('.nav-item[data-tab-content="user-leaderboard-content"]')?.click();
@@ -3217,13 +3240,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function handleIdeaSubmit(e) {
         e.preventDefault();
-        const restore = showBusy(e.target.querySelector('button'), 'Küldés folyamatban');
+        const restore = showBusy(e.target.querySelector('.auth-btn'), 'Küldés folyamatban');
         try {
             const result = await api('SUBMIT_IDEA', {
                 ideaText: $('ideaText').value,
                 isAnonymous: $('ideaAnonymous').checked
             });
-            showSuccess(result.message || 'Ötlet sikeresen beküldve! Köszi! 💡');
+            showSuccess(result.message || 'Ötlet sikeresen beküldve! Köszi!');
             $('ideaText').value = '';
             loadUserIdeas();
         } catch (error) {
@@ -3244,12 +3267,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
             $('hallOfFameList').innerHTML =
                 doneIdeas.map(doneIdeaHtml).join('') ||
-                '<p style="color:#aaa; font-style:italic;">Még üres a dicsőségfal. Küldj be egy jó ötletet!</p>';
+                '<p class="empty">Még üres a dicsőségfal. Küldj be egy jó ötletet!</p>';
             pendingList.innerHTML =
                 pendingIdeas.map(pendingIdeaHtml).join('') ||
-                (ideas.length
-                    ? ''
-                    : '<p style="text-align:center; color:#aaa;">Még nincsenek ötletek. Légy te az első!</p>');
+                (ideas.length ? '' : '<p class="empty">Még nincsenek ötletek. Légy te az első!</p>');
         } catch (error) {
             console.error('Hiba az ötletek betöltésekor:', error);
             pendingList.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
@@ -3258,45 +3279,49 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const ideaBadgeHtml = (idea) => (idea.badge ? `<span class="fame-badge">${escapeHtml(idea.badge)}</span>` : '');
 
+    const ideaDate = ({ date }) => parseBeerDate(date)?.toLocaleDateString('hu-HU') || escapeHtml(date);
+
     const doneIdeaHtml = (idea) => `
-        <div class="fame-card">
-            <div class="fame-user">
-                <span class="fame-avatar">👑</span>
-                <span class="fame-name">${escapeHtml(idea.submitter)} ${ideaBadgeHtml(idea)}</span>
-            </div>
-            <div class="fame-idea">"${escapeHtml(idea.idea)}"</div>
-            <div class="fame-footer">Köszönjük az ötletet! • ${escapeHtml(idea.date)}</div>
-        </div>`;
+        <article class="fame-card">
+            <p class="fame-idea">${escapeHtml(idea.idea)}</p>
+            <p class="fame-name">${escapeHtml(idea.submitter)}${ideaBadgeHtml(idea)}<br>${ideaDate(idea)}</p>
+        </article>`;
 
     // Szavazógomb + számláló (ötleteknél és ajánlásoknál is)
     const voteHtml = (type, index, { hasVoted, voteCount }) => `
         <div class="vote-container">
-            <button class="vote-btn ${hasVoted ? 'active' : ''}" onclick="handleVote('${type}', ${index}, this)">▲</button>
+            <button type="button" class="vote-btn ${hasVoted ? 'active' : ''}" onclick="handleVote('${type}', ${index}, this)" aria-label="Szavazok rá">${SorUi.icon('vote')}</button>
             <span class="vote-count">${escapeHtml(voteCount)}</span>
         </div>`;
+
+    // Kis kerek ikongomb a kártyákon (törlés, szerkesztés, jelentés)
+    const iconButton = (className, icon, label, onclick) =>
+        `<button type="button" class="icb ${className}" onclick="${onclick}" title="${label}" aria-label="${label}">${SorUi.icon(icon)}</button>`;
 
     // A sajátomat törölhetem, másét jelenthetem
     function pendingIdeaHtml(idea) {
         const actionBtn = idea.isMine
-            ? `<button class="delete-idea-btn" onclick="deleteUserIdea(${ownPendingIdeas.indexOf(idea)})" title="Törlés">🗑️</button>`
-            : `<button class="report-idea-btn" onclick="openReportModal('Ötlet', ${idea.index}, ${toJsArg(idea.idea)})" title="Jelentés">🚩</button>`;
+            ? iconButton('delete-idea-btn', 'trash', 'Törlés', `deleteUserIdea(${ownPendingIdeas.indexOf(idea)})`)
+            : iconButton(
+                  'report-idea-btn',
+                  'flag',
+                  'Jelentés',
+                  `openReportModal('Ötlet', ${idea.index}, ${toJsArg(idea.idea)})`
+              );
         return `
-            <div class="pending-idea-card">
+            <article class="pending-idea-card">
                 ${voteHtml('idea', idea.index, idea)}
                 <div class="pending-content">
                     <h4>${escapeHtml(idea.idea)}</h4>
-                    <p>Beküldte: ${escapeHtml(idea.submitter)} ${ideaBadgeHtml(idea)} • ${escapeHtml(idea.date)}</p>
+                    <p>${escapeHtml(idea.submitter)}${ideaBadgeHtml(idea)}, ${ideaDate(idea)}<br>${escapeHtml(idea.status)}</p>
                 </div>
-                <div class="pending-actions">
-                    <div class="pending-status">⏳ ${escapeHtml(idea.status)}</div>
-                    ${actionBtn}
-                </div>
-            </div>`;
+                ${actionBtn}
+            </article>`;
     }
 
     async function loadAllIdeasForAdmin() {
         const tableBody = $('adminIdeasTableBody');
-        tableBody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Betöltés...</td></tr>';
+        tableBody.innerHTML = '<tr><td colspan="5" class="no-results">Betöltés...</td></tr>';
         try {
             const ideas = await api('GET_ALL_IDEAS');
             tableBody.innerHTML =
@@ -3305,11 +3330,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         const isDone = idea.status === IDEA_DONE;
                         return `
                     <tr>
-                        <td>${escapeHtml(idea.date)}</td>
-                        <td>${escapeHtml(idea.submitter)} <br><small style="color:#aaa;">${escapeHtml(idea.email)}</small></td>
+                        <td class="cell-nowrap">${ideaDate(idea)}</td>
+                        <td>${escapeHtml(idea.submitter)}<br><small>${escapeHtml(idea.email)}</small></td>
                         <td>${escapeHtml(idea.idea)}</td>
-                        <td><span class="status-badge ${isDone ? 'status-done' : 'status-waiting'}">${escapeHtml(idea.status)}</span></td>
-                        <td>${isDone ? '✅ Kész' : `<button class="mark-done-btn" onclick="markIdeaAsDone(${idea.index})">🏁 Kész</button>`}</td>
+                        <td><span class="status" style="--c: ${isDone ? '#6aa329' : '#ffb81c'}">${escapeHtml(idea.status)}</span></td>
+                        <td>${isDone ? '' : `<button type="button" class="btn sm mark-done-btn" onclick="markIdeaAsDone(${idea.index})">Kész</button>`}</td>
                     </tr>`;
                     })
                     .join('') || '<tr><td colspan="5" class="no-results">Nincsenek beküldött ötletek.</td></tr>';
@@ -3326,7 +3351,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!confirm(question)) return;
         try {
             await api('UPDATE_IDEA_STATUS', { index, newStatus: IDEA_DONE });
-            showSuccess('Státusz frissítve! Irány a dicsőségfal! 🏆');
+            showSuccess('Státusz frissítve! Irány a dicsőségfal!');
             loadAllIdeasForAdmin();
         } catch (error) {
             showError(error.message || 'Hiba a mentéskor.');
@@ -3350,7 +3375,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     x: (rect.left + rect.width / 2) / window.innerWidth,
                     y: (rect.top + rect.height / 2) / window.innerHeight
                 },
-                colors: ['#ff4500', '#ffd700'],
+                colors: ['#ff7a5c', '#ffbf1f'],
                 disableForReducedMotion: true,
                 scalar: 0.6
             });
@@ -3370,7 +3395,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.openReportModal = function (type, contentId, contentName) {
         $('reportType').value = type;
         $('reportContentId').value = contentId;
-        $('reportTargetName').textContent = contentName ? `"${contentName}"` : `#${contentId}`;
+        $('reportTargetName').textContent = contentName || `#${contentId}`;
         openModal('reportModal', false);
     };
     window.closeReportModal = function () {
@@ -3380,7 +3405,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     $('reportForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const button = e.target.querySelector('button');
+        const button = e.target.querySelector('.auth-btn');
         setLoading(button, true);
         try {
             await api('REPORT_CONTENT', {
@@ -3388,7 +3413,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 contentId: $('reportContentId').value,
                 reason: `${$('reportReason').value} ${$('reportDetails').value}`
             });
-            showSuccess('Jelentés sikeresen elküldve! 🛡️');
+            showSuccess('Jelentés sikeresen elküldve!');
             closeReportModal();
         } catch (error) {
             showError(error.message || 'Hiba a küldéskor.');
@@ -3411,43 +3436,48 @@ document.addEventListener('DOMContentLoaded', () => {
     const overallAverage = (beers, drinks) => averageOf([...beers, ...drinks]);
     const hasEnoughRatings = (beers, drinks) => beers.length + drinks.length > 5;
 
-    // Az eredmény akkor jár, ha a progress eléri a targetet – kivéve, ahol saját isUnlocked feltétel van
+    // Az eredmény akkor jár, ha a progress eléri a targetet – kivéve, ahol saját isUnlocked feltétel van.
+    // cap: a kupakra nyomott rövid felirat; color: a kupak színe (alapból sörsárga)
+    const DRINK_CAP = '#ff7a5c';
+    const TOTAL_CAP = '#8fa0ff';
     const ACHIEVEMENTS = [
         // Mennyiség
         ...[
-            ['cnt_1', '🍺', 'Első korty', 1],
-            ['cnt_5', '🖐️', 'Bemelegítés', 5],
-            ['cnt_10', '🔟', 'Amatőr', 10],
-            ['cnt_25', '🥉', 'Rendszeres', 25],
-            ['cnt_50', '🥈', 'Profi', 50],
-            ['cnt_100', '🥇', 'Sörmester', 100]
-        ].map(([id, icon, title, target]) => ({
+            ['cnt_1', 'Első korty', 1],
+            ['cnt_5', 'Bemelegítés', 5],
+            ['cnt_10', 'Amatőr', 10],
+            ['cnt_25', 'Rendszeres', 25],
+            ['cnt_50', 'Profi', 50],
+            ['cnt_100', 'Sörmester', 100]
+        ].map(([id, title, target]) => ({
             id,
-            icon,
+            cap: String(target),
             title,
             target,
             desc: `Értékelj ${target} sört`,
             progress: (beers) => beers.length
         })),
         ...[
-            ['drk_1', '🍹', 'Kóstoló', 1],
-            ['drk_10', '🍸', 'Mixer', 10],
-            ['drk_50', '🥂', 'Sommelier', 50]
-        ].map(([id, icon, title, target]) => ({
+            ['drk_1', 'Kóstoló', 1],
+            ['drk_10', 'Mixer', 10],
+            ['drk_50', 'Sommelier', 50]
+        ].map(([id, title, target]) => ({
             id,
-            icon,
+            cap: String(target),
+            color: DRINK_CAP,
             title,
             target,
             desc: `Értékelj ${target} italt`,
             progress: (beers, drinks) => drinks.length
         })),
         ...[
-            ['total_10', '🚀', 'Kezdő I.', 10, 'Összesen 10 értékelés (Sör+Ital)'],
-            ['total_50', '🔥', 'Haladó II.', 50, 'Összesen 50 értékelés'],
-            ['total_200', '👑', 'Legenda', 200, 'Összesen 200 értékelés']
-        ].map(([id, icon, title, target, desc]) => ({
+            ['total_10', 'Kezdő I.', 10, 'Összesen 10 értékelés (sör és ital)'],
+            ['total_50', 'Haladó II.', 50, 'Összesen 50 értékelés'],
+            ['total_200', 'Legenda', 200, 'Összesen 200 értékelés']
+        ].map(([id, title, target, desc]) => ({
             id,
-            icon,
+            cap: String(target),
+            color: TOTAL_CAP,
             title,
             target,
             desc,
@@ -3457,15 +3487,15 @@ document.addEventListener('DOMContentLoaded', () => {
         // Pontszámok
         {
             id: 'score_max',
-            icon: '😍',
+            cap: '10',
             title: 'Mennyei',
-            desc: 'Adj 10/10 pontot valamire',
+            desc: 'Adj 10 pontot valamire',
             target: 1,
             progress: countAll((item) => toNumber(item.avg) >= 10)
         },
         {
             id: 'score_min',
-            icon: '🤢',
+            cap: '<2',
             title: 'Moslék',
             desc: 'Adj 2 pont alatt valamire',
             target: 1,
@@ -3473,33 +3503,33 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         {
             id: 'score_perf_look',
-            icon: '👀',
+            cap: 'Szép',
             title: 'Szépkilátás',
-            desc: '10-es Külalak',
+            desc: '10-es külalak',
             target: 1,
             progress: countAll((item) => toNumber(item.look) === 10)
         },
         {
             id: 'score_perf_smell',
-            icon: '👃',
+            cap: 'Illat',
             title: 'Illatfelhő',
-            desc: '10-es Illat',
+            desc: '10-es illat',
             target: 1,
             progress: countAll((item) => toNumber(item.smell) === 10)
         },
         {
             id: 'score_perf_taste',
-            icon: '👅',
+            cap: 'Íz',
             title: 'Ízorgia',
-            desc: '10-es Íz',
+            desc: '10-es íz',
             target: 1,
             progress: countAll((item) => toNumber(item.taste) === 10)
         },
         {
             id: 'avg_high',
-            icon: '📈',
+            cap: '8+',
             title: 'Szigorú',
-            desc: 'Az átlagod 8 felett van (min 5 teszt)',
+            desc: 'Az átlagod 8 felett van, legalább 6 értékelésből',
             target: 8,
             unit: 'pont',
             progress: overallAverage,
@@ -3507,9 +3537,9 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         {
             id: 'avg_low',
-            icon: '📉',
+            cap: '4−',
             title: 'Kritikus',
-            desc: 'Az átlagod 4 alatt van (min 5 teszt)',
+            desc: 'Az átlagod 4 alatt van, legalább 6 értékelésből',
             target: 4,
             unit: 'pont',
             lowerIsBetter: true, // itt nincs értelme százalékos sávnak
@@ -3518,9 +3548,9 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         {
             id: 'precision',
-            icon: '🎯',
+            cap: '7,5',
             title: 'Tizedes',
-            desc: 'Adj nem egész pontszámot (pl. 7.5)',
+            desc: 'Legyen egy tört átlagod, például 7,5',
             target: 1,
             progress: countAll((item) => toNumber(item.avg) % 1 !== 0)
         },
@@ -3528,94 +3558,99 @@ document.addEventListener('DOMContentLoaded', () => {
         // Típusok
         {
             id: 'type_ipa',
-            icon: '🌲',
+            cap: 'IPA',
             title: 'Komlófej',
-            desc: '3 db IPA típusú sör',
+            desc: '3 IPA típusú sör',
             target: 3,
             progress: countTypes(/ipa/i)
         },
         {
             id: 'type_lager',
-            icon: '🍞',
+            cap: 'Láger',
             title: 'Klasszikus',
-            desc: '5 db Lager/Pilsner',
+            desc: '5 lager vagy pilsner',
             target: 5,
             progress: countTypes(/lager|pils/i)
         },
         {
             id: 'type_stout',
-            icon: '☕',
+            cap: 'Stout',
             title: 'Feketeöves',
-            desc: '3 db Stout/Porter',
+            desc: '3 stout vagy porter',
             target: 3,
             progress: countTypes(/stout|porter|barna/i)
         },
         {
             id: 'type_fruit',
-            icon: '🍒',
+            cap: 'Meggy',
             title: 'Gyümölcsös',
-            desc: '3 db Gyümölcsös sör',
+            desc: '3 gyümölcsös sör',
             target: 3,
             progress: countTypes(/gyüm|meggy|málna/i)
         },
         {
             id: 'type_biza',
-            icon: '🌾',
+            cap: 'Búza',
             title: 'Búzamező',
-            desc: '3 db Búzasör',
+            desc: '3 búzasör',
             target: 3,
             progress: countTypes(/búza|wheat|weiss/i)
         },
         {
             id: 'cat_wine',
-            icon: '🍷',
+            cap: 'Bor',
+            color: DRINK_CAP,
             title: 'Borász',
-            desc: '3 db Bor',
+            desc: '3 bor',
             target: 3,
             progress: countCategories('Bor')
         },
         {
             id: 'cat_spirit',
-            icon: '🥃',
+            cap: 'Rövid',
+            color: DRINK_CAP,
             title: 'Rövid',
-            desc: '5 db Tömény (Pálinka, Whisky...)',
+            desc: '5 tömény, például pálinka vagy whisky',
             target: 5,
             progress: countCategories(...SPIRITS)
         },
         {
             id: 'type_cocktail',
-            icon: '🍹',
+            cap: 'Mix',
+            color: DRINK_CAP,
             title: 'Koktélkirály',
-            desc: '3 db Koktél',
+            desc: '3 koktél',
             target: 3,
             progress: countCategories('Koktél')
         },
         {
             id: 'type_champagne',
-            icon: '🥂',
+            cap: 'Pezsgő',
+            color: DRINK_CAP,
             title: 'Pezsgő pillanat',
-            desc: '3 db Pezsgő',
+            desc: '3 pezsgő',
             target: 3,
             progress: countCategories('Pezsgő')
         },
         {
             id: 'type_alcohol_free',
-            icon: '🧃',
-            title: 'Józan Élet',
-            desc: '3 db Alkoholmentes tétel',
+            cap: '0%',
+            color: DRINK_CAP,
+            title: 'Józan élet',
+            desc: '3 alkoholmentes tétel',
             target: 3,
             progress: countAll((item) => item.type === 'Nem alkoholos')
         }
     ];
 
     const LEVELS = [
-        { name: 'Kezdő', min: 0, color: '#bdc3c7' },
-        { name: 'Lelkes', min: 5, color: '#1abc9c' },
-        { name: 'Haladó', min: 10, color: '#3498db' },
-        { name: 'Ínyenc', min: 20, color: '#9b59b6' },
-        { name: 'Szakértő', min: 35, color: '#e67e22' },
-        { name: 'Mester', min: 50, color: '#e74c3c' },
-        { name: 'Legenda', min: 75, color: '#f1c40f' }
+        { name: 'Kezdő', min: 0 },
+        { name: 'Lelkes', min: 5 },
+        { name: 'Haladó', min: 10 },
+        { name: 'Ínyenc', min: 20 },
+        { name: 'Szakértő', min: 35 },
+        { name: 'Mester', min: 50 },
+        { name: 'Legenda', min: 75 }
     ];
 
     const isAchievementReached = ({ isUnlocked, progress, target }) =>
@@ -3668,53 +3703,37 @@ document.addEventListener('DOMContentLoaded', () => {
     window.renderAchievements = renderAchievements;
 
     function renderLevelProgress(count, level, nextLevel) {
-        Object.assign($('currentLevelDisplay').style, {
-            background: level.color,
-            boxShadow: `0 0 10px ${level.color}`
-        });
         $('currentLevelDisplay').textContent = level.name;
-
-        const bar = $('achievementProgressBar');
-        const text = $('achievementProgressText');
-        if (!nextLevel) {
-            bar.style.width = '100%';
-            bar.style.background = 'linear-gradient(90deg, #f1c40f, #e67e22)';
-            text.textContent = `🏆 MAX SZINT ELÉRVE! (${count} db)`;
-            return;
-        }
-        const percent = ((count - level.min) / (nextLevel.min - level.min)) * 100;
-        bar.style.width = `${percent}%`;
-        bar.style.background = `linear-gradient(90deg, ${level.color}, ${nextLevel.color})`;
-        text.innerHTML = `
-            <div class="level-progress-row">
-                <span class="level-progress-count">${count} / ${nextLevel.min}</span>
-                <span class="level-progress-left">Még <b>${nextLevel.min - count} db</b> <span>(${Math.round(percent)}%)</span></span>
-            </div>`;
+        const progress = nextLevel ? (count - level.min) / (nextLevel.min - level.min) : 1;
+        $('achievementProgressBar').style.setProperty('--w', `${Math.max(6, progress * 100)}%`); // a habcsík üresen is látsszon
+        $('achievementProgressText').textContent = nextLevel
+            ? `${count} kupakod van, még ${nextLevel.min - count} kell a következő ranghoz: ${nextLevel.name}`
+            : `${count} kupakod van, elérted a legmagasabb rangot!`;
     }
 
+    // Kupak: koppintásra megfordul, és a hátoldalán ott a feltétel
     function achievementHtml(achi, isUnlocked, date) {
-        const { icon, title, desc, target, unit = '', lowerIsBetter } = achi;
-        let footer = '';
-        if (isUnlocked) {
-            if (date) footer = `<div class="achi-date">Megszerezve: ${escapeHtml(date)}</div>`;
-        } else {
-            const current = achi.progress(currentUserBeers, currentUserDrinks);
-            const percent = lowerIsBetter ? 0 : Math.min(100, (current / target) * 100);
-            footer = `
-                <div class="achi-progress-container">
-                    <div class="achi-progress-text">${unit ? current.toFixed(1) : current} / ${target} ${unit}</div>
-                    <div class="achi-progress-bar-bg"><div class="achi-progress-bar-fill" style="width: ${percent}%"></div></div>
-                </div>`;
-        }
+        const { cap, color, title, desc, target, unit, lowerIsBetter } = achi;
+        const current = isUnlocked ? target : achi.progress(currentUserBeers, currentUserDrinks);
+        const progress = lowerIsBetter ? 0 : Math.min(1, current / target);
+        let status = '';
+        if (isUnlocked) status = date ? escapeHtml(date) : 'Megvan';
+        else if (target > 1)
+            status = `${unit ? `${formatNumber(current, 1)} ${unit}` : `${Math.min(current, target)} / ${target}`}`;
         return `
-            <div class="achi-card ${isUnlocked ? 'unlocked' : ''}" title="${title}">
-                <span class="achi-icon">${icon}</span>
-                <div class="achi-title">${title}</div>
-                <div class="achi-desc">${desc}</div>
-                ${footer}
-                <div class="achi-status">${isUnlocked ? '✅' : '🔒'}</div>
-            </div>`;
+            <button type="button" class="achi-card ${isUnlocked ? 'unlocked' : ''}" data-achievement="${achi.id}" aria-pressed="false">
+                <span class="achi-flip">
+                    ${SorUi.cap(cap, { unlocked: isUnlocked, progress, color })}
+                    <span class="achi-back">${desc}</span>
+                </span>
+                ${title}${status ? `<small>${status}</small>` : ''}
+            </button>`;
     }
+
+    $('achievementsGrid').addEventListener('click', (e) => {
+        const card = e.target.closest('[data-achievement]');
+        if (card) card.setAttribute('aria-pressed', card.getAttribute('aria-pressed') !== 'true');
+    });
 
     // Csak a már elért rangok közül lehet választani
     function updateBadgeSelector(reachedLevels, currentBadge) {
@@ -3740,22 +3759,11 @@ document.addEventListener('DOMContentLoaded', () => {
         renderAchievements();
     });
 
-    function showAchievementToast({ icon, title, desc }) {
-        const toast = document.createElement('div');
-        toast.className = 'achievement-toast';
-        toast.innerHTML = `
-            <div style="font-size: 2rem;">${icon}</div>
-            <div>
-                <div style="font-weight:700; color:#ffd700; font-size:0.8rem; text-transform:uppercase;">Új Eredmény!</div>
-                <div style="font-weight:600; font-size:1rem;">${title}</div>
-                <div style="font-size:0.8rem; opacity:0.8;">${desc}</div>
-            </div>`;
-        document.body.appendChild(toast);
-        requestAnimationFrame(() => toast.classList.add('active'));
-        setTimeout(() => {
-            toast.classList.remove('active');
-            setTimeout(() => toast.remove(), 500);
-        }, 4000);
+    function showAchievementToast({ cap, color, title, desc }) {
+        const content = `${SorUi.cap(cap, { unlocked: true, color })}<span>Új kupak: <b>${title}</b><br>${desc}</span>`;
+        const toast = showToast(content, { type: 'achievement', duration: 4500 });
+        const { left, top, width } = toast.getBoundingClientRect();
+        SorUi.burst({ x: left + width / 2, y: top, amount: 16, reach: 0.6 });
     }
 
     // ============================================================
@@ -3794,8 +3802,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         $('addRecForm').reset();
         $('recEditIndex').value = editIndex;
-        $('recModalTitle').textContent = isNew ? 'Mit ajánlasz?' : 'Ajánlás Szerkesztése ✏️';
-        $('recSubmitBtnText').textContent = isNew ? 'AJÁNLÁS BEKÜLDÉSE 🚀' : 'MÓDOSÍTÁS MENTÉSE 💾';
+        $('recModalTitle').textContent = isNew ? 'Mit ajánlasz?' : 'Ajánlás szerkesztése';
+        $('recSubmitBtnText').textContent = isNew ? 'Beküldöm az ajánlást' : 'Módosítás mentése';
         if (!isNew) {
             $('recItemName').value = rec.itemName;
             $('recItemType').value = rec.type;
@@ -3822,7 +3830,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 isAnonymous: $('recAnonymous').checked,
                 ...(!isNew && { originalIndex })
             });
-            showSuccess(isNew ? 'Ajánlás sikeresen beküldve! 📢' : 'Sikeres módosítás! ✅');
+            showSuccess(isNew ? 'Ajánlás sikeresen beküldve!' : 'Sikeres módosítás!');
             closeRecModal();
             loadRecommendations();
         } catch (error) {
@@ -3857,47 +3865,37 @@ document.addEventListener('DOMContentLoaded', () => {
                         (!onlyMine || rec.isMine)
                 )
                 .map(recommendationHtml)
-                .join('') || '<p class="rec-no-results">Nincs találat a szűrésre.</p>';
+                .join('') || '<p class="empty">Nincs ilyen ajánlás.</p>';
     }
 
     function recommendationHtml(rec) {
-        const isBeer = rec.type === 'Sör';
         const index = rec.originalIndex;
+        const look = rec.type === 'Sör' ? SorUi.beerLook(rec.category) : SorUi.drinkLook(rec.category);
         const actionBtns = rec.isMine
-            ? `<button class="edit-rec-btn" onclick="openRecModal(${index})" title="Szerkesztés">✏️</button>
-               <button class="delete-rec-btn" onclick="deleteUserRecommendation(${index})" title="Törlés">🗑️</button>`
-            : `<button class="report-btn" onclick="openReportModal('Ajánlás', ${index}, ${toJsArg(rec.itemName)})" title="Jelentés">🚩</button>`;
-        const badge =
-            rec.badge && !rec.isAnon ? `<span class="user-badge-display tiny">${escapeHtml(rec.badge)}</span>` : '';
+            ? iconButton('edit-rec-btn', 'edit', 'Szerkesztés', `openRecModal(${index})`) +
+              iconButton('delete-rec-btn', 'trash', 'Törlés', `deleteUserRecommendation(${index})`)
+            : iconButton(
+                  'report-btn',
+                  'flag',
+                  'Jelentés',
+                  `openReportModal('Ajánlás', ${index}, ${toJsArg(rec.itemName)})`
+              );
+        const badge = rec.badge && !rec.isAnon ? `<span class="fame-badge">${escapeHtml(rec.badge)}</span>` : '';
 
         return `
-            <div class="rec-card ${isBeer ? 'type-beer' : 'type-drink'}">
-                <div class="rec-action-btns">${actionBtns}</div>
-                <div style="display: flex; gap: 15px;">
-                    ${voteHtml('recommendation', index, rec)}
-                    <div class="rec-main-content" style="flex: 1;">
-                        <div class="rec-header">
-                            <div>
-                                <div class="rec-item-name">${escapeHtml(rec.itemName)}</div>
-                                <div class="rec-sub-info">${escapeHtml(rec.category)}</div>
-                            </div>
-                            <div class="rec-type-badge">${isBeer ? '🍺' : '🍹'} ${escapeHtml(rec.type)}</div>
-                        </div>
-                        <div class="rec-desc">"${escapeHtml(rec.description)}"</div>
-                    </div>
+            <article class="rec-card" style="--c: ${SorUi.tintOf(look)}">
+                ${voteHtml('recommendation', index, rec)}
+                <div>
+                    <h3>${escapeHtml(rec.itemName)}</h3>
+                    <p class="rec-kind">${escapeHtml(rec.type)}, ${escapeHtml(rec.category)}</p>
+                    <p class="rec-desc">${escapeHtml(rec.description)}</p>
                 </div>
-                <div class="rec-footer">
-                    <div class="rec-user ${rec.isAnon ? 'anon' : ''}">
-                        <span>${rec.isAnon ? '🕵️' : '👤'}</span>
-                        <span>${escapeHtml(rec.submitter)}</span>
-                        ${badge}
-                    </div>
-                    <div class="rec-meta">
-                        <div class="rec-date">${escapeHtml(rec.date)}</div>
-                        ${rec.isEdited ? '<span class="rec-edited-tag">(módosítva)</span>' : ''}
-                    </div>
-                </div>
-            </div>`;
+                ${SorUi.glass(8, look, { still: true })}
+                <footer class="rec-foot">
+                    <div><b>${escapeHtml(rec.submitter)}</b> ${badge}<time>${escapeHtml(rec.date)}${rec.isEdited ? ', módosítva' : ''}</time></div>
+                    ${actionBtns}
+                </footer>
+            </article>`;
     }
 
     $('filterRecType').addEventListener('change', (e) => {
@@ -3966,9 +3964,9 @@ document.addEventListener('DOMContentLoaded', () => {
             findItem: (index) => getItems()[index],
             texts: (item) => ({
                 Name: item[nameField],
-                Details: `${item[categoryField]} • ${item.location} • Átlag: ${item.avg}`
+                Details: `${item[categoryField]}, ${item.location}, átlag: ${formatNumber(item.avg)}`
             }),
-            successText: `${isBeer ? 'Sör' : 'Ital'} sikeresen törölve! 🗑️`,
+            successText: `${isBeer ? 'Sör' : 'Ital'} sikeresen törölve!`,
             errorText: `Nem sikerült törölni ${isBeer ? 'a sört' : 'az italt'}.`,
             reload
         });
@@ -3980,8 +3978,8 @@ document.addEventListener('DOMContentLoaded', () => {
         Idea: createDeleteDialog('Idea', {
             action: 'DELETE_USER_IDEA',
             findItem: (index) => ownPendingIdeas[index],
-            texts: ({ idea }) => ({ Text: `"${idea}"` }),
-            successText: 'Ötlet sikeresen törölve! 🗑️',
+            texts: ({ idea }) => ({ Text: idea }),
+            successText: 'Ötlet sikeresen törölve!',
             errorText: 'Nem sikerült törölni az ötletet.',
             reload: loadUserIdeas
         }),
@@ -3991,10 +3989,10 @@ document.addEventListener('DOMContentLoaded', () => {
             findItem: (index) => allRecommendationsData.find((rec) => rec.originalIndex === index),
             texts: (rec) => ({
                 Name: rec.itemName,
-                Details: `${rec.type} • ${rec.category}`,
+                Details: `${rec.type}, ${rec.category}`,
                 Desc: rec.description
             }),
-            successText: 'Ajánlás sikeresen törölve! 🗑️',
+            successText: 'Ajánlás sikeresen törölve!',
             errorText: 'Nem sikerült törölni az ajánlást.',
             reload: loadRecommendations
         })
@@ -4025,7 +4023,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     window.openRandomPickerModal = function () {
         closeFabMenu();
-        $('rouletteText').textContent = '❓';
+        $('rouletteGlass').innerHTML = SorUi.glass(0, 'Lager');
+        $('rouletteText').textContent = 'Pörgess egyet!';
         $('rouletteText').className = 'roulette-text';
         hideWinnerDetails();
         $('pickerTypeFilter').value = 'all';
@@ -4063,7 +4062,7 @@ document.addEventListener('DOMContentLoaded', () => {
         );
         fillSelect(
             $('pickerLocationFilter'),
-            'Bárhol',
+            'Bárhonnan',
             items.map((item) => item.location)
         );
     }
@@ -4089,17 +4088,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const hasItems = currentPool.length > 0;
         const spinBtn = $('spinBtn');
         $('poolCountDisplay').textContent = `${currentPool.length} db`;
-        $('poolAvgDisplay').textContent = hasItems ? averageOf(currentPool).toFixed(2) : '0.0';
+        $('poolAvgDisplay').textContent = hasItems ? formatNumber(averageOf(currentPool), 2) : '0,0';
         spinBtn.disabled = !hasItems;
-        spinBtn.style.opacity = hasItems ? '1' : '0.5';
-        spinBtn.textContent = hasItems ? 'PÖRGETÉS! 🎰' : 'NINCS TALÁLAT 🚫';
+        spinBtn.textContent = hasItems ? 'Pörgetés' : 'Nincs ilyen italod';
     };
 
     window.startRoulette = function () {
         if (isSpinning || currentPool.length === 0) return;
         isSpinning = true;
         $('spinBtn').disabled = true;
-        $('spinBtn').textContent = 'PÖRGÉS... 🎰';
+        $('spinBtn').textContent = 'Pörög...';
         pickerSelects.forEach((select) => (select.disabled = true));
         $('rouletteText').className = 'roulette-text blur';
         hideWinnerDetails();
@@ -4109,6 +4107,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const spin = () => {
             const item = currentPool[Math.floor(Math.random() * currentPool.length)];
             $('rouletteText').textContent = itemName(item);
+            $('rouletteGlass').innerHTML = SorUi.glass(item.avg, SorUi.lookOf(item));
             if (--spinsLeft <= 0) return showWinner(item);
             // A végéhez közeledve egyre jobban lassul
             if (spinsLeft < 5) delay += 100;
@@ -4121,20 +4120,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function showWinner(item) {
         $('rouletteText').className = 'roulette-text winner';
-        $('winnerType').textContent = `${item._source} • ${item.type || item.category || ''}`;
-        $('winnerScore').textContent = `${item.avg} pont ⭐`;
-        $('winnerLoc').textContent = `📍 ${item.location || 'Ismeretlen hely'}`;
+        $('winnerType').textContent = [item._source, item._cat].filter(Boolean).join(', ');
+        $('winnerScore').textContent = `${formatNumber(item.avg, 1)} pont`;
+        $('winnerLoc').textContent = item.location || 'Ismeretlen hely';
         Object.assign($('winnerDetails').style, { opacity: '1', height: 'auto' });
-        fireConfetti({
-            particleCount: 150,
-            spread: 70,
-            origin: { y: 0.6 },
-            colors: ['#8a73ff', '#ffd700', '#ffffff']
-        });
+        const { left, top, width } = $('rouletteGlass').getBoundingClientRect();
+        SorUi.burst({ x: left + width / 2, y: top + 60, fruit: SorUi.LOOKS[SorUi.lookOf(item)].fruit });
 
         isSpinning = false;
         $('spinBtn').disabled = false;
-        $('spinBtn').textContent = 'ÚJRA PÖRGETÉS 🔄';
+        $('spinBtn').textContent = 'Újra pörgetem';
         pickerSelects.forEach((select) => (select.disabled = false));
     }
 
@@ -4149,23 +4144,19 @@ document.addEventListener('DOMContentLoaded', () => {
         await loadConsumptionData();
         $('consBeerList').innerHTML =
             currentUserBeers
-                .map(
-                    (beer) => `
-                <div class="cons-row" data-id="${escapeHtml(beer.id)}">
-                    <span class="cons-icon">🍺</span>
-                    <div class="cons-info">
-                        <div class="cons-name">${escapeHtml(beer.beerName)}</div>
-                        <div class="cons-meta">${escapeHtml(beer.type)} · ${escapeHtml(beer.beerPercentage || 0)}%</div>
-                    </div>
-                    <div class="cons-score">${escapeHtml(beer.avg || '–')}</div>
-                    <div class="cons-stats">
-                        <div class="cons-bubble"></div>
-                        <div class="cons-track"><div class="cons-fill"></div></div>
-                        <div class="cons-dl"></div>
-                    </div>
-                </div>`
-                )
-                .join('') || '<p class="cons-empty">Még nincsenek értékelt söreid.</p>';
+                .map((beer) => {
+                    const abv = formatNumber(beer.beerPercentage || 0);
+                    return `
+                <button type="button" class="cons-row" data-id="${escapeHtml(beer.id)}">
+                    ${SorUi.glass(beer.avg, SorUi.lookOf(beer), { still: true })}
+                    <span>
+                        <span class="cons-name">${escapeHtml(beer.beerName)}</span><br>
+                        <span class="cons-meta">${escapeHtml(beer.type)}, ${escapeHtml(abv)}%, ${formatNumber(beer.avg, 1)} pont</span>
+                    </span>
+                    <span class="cons-stats"><span class="cons-count"></span><br><span class="cons-dl"></span></span>
+                </button>`;
+                })
+                .join('') || '<p class="empty">Még nincsenek értékelt söreid.</p>';
         updateConsRows();
         renderConsToday();
         filterConsList();
@@ -4179,21 +4170,27 @@ document.addEventListener('DOMContentLoaded', () => {
         );
         $('consTodayGlasses').textContent = sumBy(entries, (entry) => entry.qty);
         $('consTodayDl').textContent = sumBy(entries, (entry) => entry.totalDl);
-        $('consTodayUnits').textContent = sumBy(entries, alcoholUnits).toFixed(1);
+        $('consTodayUnits').textContent = formatNumber(sumBy(entries, alcoholUnits), 1);
+
+        // Polc a mai poharakkal; nagyon sok pohárnál csak az utolsó 24 látszik
+        const looks = entries.flatMap(({ beerId, beerName, qty }) => {
+            const beer = currentUserBeers.find(({ id }) => id === beerId) || { beerName: beerName || '' };
+            return Array(Number(qty) || 0).fill(SorUi.lookOf(beer));
+        });
+        $('consShelf').innerHTML =
+            looks
+                .slice(-24)
+                .map((look) => SorUi.glass(9, look, { still: true }))
+                .join('') || '<p>Ma még üres a polc.</p>';
     }
 
     const getConsRows = () => $('consBeerList').querySelectorAll('.cons-row');
 
-    // Darabszám-buborékok és sávok frissítése az aktuális fogyasztási adatokból
+    // Hány pohár és hány dl ment le az egyes sörökből
     function updateConsRows() {
-        const maxCount = Math.max(1, ...Object.values(currentConsMap).map(({ count }) => count));
         getConsRows().forEach((row) => {
             const { count, totalDl } = currentConsMap[row.dataset.id] || { count: 0, totalDl: 0 };
-            const bubble = row.querySelector('.cons-bubble');
-            bubble.textContent = count ? `${count}x` : '—';
-            bubble.classList.toggle('some', count > 0 && count < 4);
-            bubble.classList.toggle('many', count >= 4);
-            row.querySelector('.cons-fill').style.width = `${Math.round((count / maxCount) * 100)}%`;
+            row.querySelector('.cons-count').textContent = count ? `${count} pohár` : '';
             row.querySelector('.cons-dl').textContent = totalDl > 0 ? `${totalDl} dl` : '';
             row.classList.toggle('selected', row.dataset.id === String(consSelectedBeer?.id));
         });
@@ -4207,6 +4204,7 @@ document.addEventListener('DOMContentLoaded', () => {
         $('consSelName').textContent = consSelectedBeer.beerName;
         $('consSelectedPanel').style.display = 'block';
         consUpdateTotal();
+        $('consSelName').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
 
     const getGlassSize = () => parseInt($('consVolSelect').value, 10);
@@ -4240,7 +4238,7 @@ document.addEventListener('DOMContentLoaded', () => {
             currentConsMap[id] = { count: previous.count + qty, totalDl: previous.totalDl + totalDl };
             updateConsRows();
             setConsQty(1);
-            showSuccess('Fogyasztás rögzítve! 🍻');
+            showSuccess('Fogyasztás rögzítve!');
         } catch (error) {
             console.error('Hiba a fogyasztás rögzítésekor:', error);
             showError('Hiba a rögzítésnél, próbáld újra.');
@@ -4285,7 +4283,7 @@ document.addEventListener('DOMContentLoaded', () => {
             localStorage.setItem(key, toggle.checked);
             applyCursorPreference();
             syncSettingsToCloud();
-            showSuccess(toggle.checked ? 'Sör kurzor bekapcsolva! 🍺' : 'Sör kurzor kikapcsolva.');
+            showSuccess(toggle.checked ? 'Sör kurzor bekapcsolva!' : 'Sör kurzor kikapcsolva.');
         });
     });
 
@@ -4304,8 +4302,8 @@ document.addEventListener('DOMContentLoaded', () => {
             box.dataset.state = 'linked';
             box.innerHTML = `
                 <div class="google-linked">
-                    <span class="google-linked-label"><span>✅</span> Összekötve</span>
-                    <button type="button" onclick="unlinkGoogleAccount()">Leválasztás ❌</button>
+                    ${SorUi.icon('check')} Összekötve
+                    <button type="button" class="btn g sm" onclick="unlinkGoogleAccount()">Leválasztás</button>
                 </div>`;
             return;
         }
@@ -4326,29 +4324,45 @@ document.addEventListener('DOMContentLoaded', () => {
     const listLimitSelector = $('listLimitSelector');
     const selectedText = (select) => select.options[select.selectedIndex].text;
 
-    function applyViewMode(mode) {
-        document.body.classList.toggle('force-card-view', mode === 'cards');
-        document.body.classList.toggle('force-table-view', mode === 'table');
+    const viewButtons = document.querySelectorAll('[data-view]'); // ugyanez a választó a listák fölött
+
+    // Régi beállításnál ("auto") és ismeretlen értéknél a kártyák jelennek meg
+    function getViewMode() {
+        const mode = localStorage.getItem('preferredViewMode');
+        return ['cards', 'list', 'table'].includes(mode) ? mode : 'cards';
     }
 
     function rerenderLoadedCollections() {
         Object.keys(COLLECTIONS)
-            .filter((kind) => COLLECTIONS[kind].getItems().length > 0)
+            .filter((kind) => COLLECTIONS[kind].cards.innerHTML || COLLECTIONS[kind].tableBody.innerHTML)
             .forEach(renderSortedCollection);
     }
 
     function initViewSettings() {
-        viewModeSelector.value = localStorage.getItem('preferredViewMode') || 'auto';
+        const mode = getViewMode();
+        viewModeSelector.value = mode;
         listLimitSelector.value = localStorage.getItem('preferredListLimit') || '50';
-        applyViewMode(viewModeSelector.value);
+        document.body.classList.toggle('view-list', mode === 'list');
+        document.body.classList.toggle('view-table', mode === 'table');
+        viewButtons.forEach((button) => button.setAttribute('aria-pressed', button.dataset.view === mode));
     }
 
-    viewModeSelector.addEventListener('change', () => {
-        localStorage.setItem('preferredViewMode', viewModeSelector.value);
-        applyViewMode(viewModeSelector.value);
+    function setViewMode(mode) {
+        localStorage.setItem('preferredViewMode', mode);
+        SorUi.morph(() => {
+            initViewSettings();
+            rerenderLoadedCollections();
+        });
         syncSettingsToCloud();
+    }
+
+    viewButtons.forEach((button) => button.addEventListener('click', () => setViewMode(button.dataset.view)));
+    viewModeSelector.addEventListener('change', () => {
+        setViewMode(viewModeSelector.value);
         showSuccess(`Nézet átállítva: ${selectedText(viewModeSelector)}`);
     });
+    $('lightModeToggle').addEventListener('change', SorUi.toggleMode);
+    document.addEventListener('sorapp:mode', ({ detail }) => detail.isPicked && syncSettingsToCloud());
 
     listLimitSelector.addEventListener('change', () => {
         localStorage.setItem('preferredListLimit', listLimitSelector.value);
@@ -4365,8 +4379,8 @@ document.addEventListener('DOMContentLoaded', () => {
             await api('SAVE_SETTINGS', {
                 settings: {
                     cursorActive: localStorage.getItem(`cursor_pref_${userData.email}`) !== 'false',
-                    theme: getSavedTheme() || {},
-                    viewMode: localStorage.getItem('preferredViewMode') || 'auto',
+                    mode: SorUi.getMode(),
+                    viewMode: getViewMode(),
                     listLimit: localStorage.getItem('preferredListLimit') || '50',
                     headerCollapsed: localStorage.getItem('headerCollapsedPreference') === 'true',
                     publicProfileOptIn: isMyProfilePublic()
@@ -4380,23 +4394,21 @@ document.addEventListener('DOMContentLoaded', () => {
     // Csak letölt és alkalmaz, visszaküldeni nem kell
     function applyCloudSettings(settings, email) {
         if (!settings) return;
-        const { cursorActive, theme, viewMode, listLimit, headerCollapsed, publicProfileOptIn } = settings;
+        const { cursorActive, mode, viewMode, listLimit, headerCollapsed, publicProfileOptIn } = settings;
         const isTrue = (value) => value === true || value === 'true';
 
         if (cursorActive !== undefined) localStorage.setItem(`cursor_pref_${email}`, isTrue(cursorActive));
         if (publicProfileOptIn !== undefined) {
             localStorage.setItem(publicProfileKey(email), isTrue(publicProfileOptIn));
         }
-        if (theme && Object.keys(theme).length > 0) {
-            localStorage.setItem('userTheme', JSON.stringify(theme));
-            loadThemeFromStorage();
-        }
+        if (mode && mode !== SorUi.getMode()) SorUi.setMode(mode);
         if (headerCollapsed !== undefined) setHeaderCollapsed(isTrue(headerCollapsed));
+        const shownSettings = () => `${getViewMode()} ${localStorage.getItem('preferredListLimit')}`;
+        const previous = shownSettings();
         if (viewMode) localStorage.setItem('preferredViewMode', viewMode);
-        const limitChanged = listLimit && String(listLimit) !== listLimitSelector.value;
         if (listLimit) localStorage.setItem('preferredListLimit', listLimit);
         initViewSettings();
-        if (limitChanged) rerenderLoadedCollections();
+        if (shownSettings() !== previous) rerenderLoadedCollections();
         applyCursorPreference();
     }
 
@@ -4409,143 +4421,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.acceptPolicyUpdate = function () {
         localStorage.setItem(POLICY_KEY, 'true');
         closeModal('policyUpdateModal');
-        showSuccess('Köszönjük! Tesztelést! 🍺');
-    };
-
-    // ============================================================
-    // TÉMÁK
-    // ============================================================
-
-    // Témamező → CSS változó; a beviteli mezők id-je a mező neve, illetve mezőnév + "Text"
-    const THEME_FIELDS = {
-        bgColor1: '--bg-color-1',
-        bgColor2: '--bg-color-2',
-        bgColor3: '--bg-color-3',
-        textColor: '--text-primary',
-        textSecondary: '--text-secondary',
-        accentColor: '--accent-color'
-    };
-
-    const createPreset = (name, bgColor1, bgColor2, bgColor3, textColor, textSecondary, accentColor) => ({
-        name,
-        bgColor1,
-        bgColor2,
-        bgColor3,
-        textColor,
-        textSecondary,
-        accentColor
-    });
-    const PRESET_THEMES = {
-        'dark-purple': createPreset('Sötét Lila', '#1f005c', '#10002b', '#000000', '#e0e0e0', '#b0b0b0', '#8a73ff'),
-        ocean: createPreset('Óceán', '#0f2027', '#203a43', '#2c5364', '#e8f4f8', '#b0c4de', '#4fc3f7'),
-        sunset: createPreset('Naplemente', '#FF512F', '#DD2476', '#000000', '#fff0f0', '#ffb3b3', '#ff6b9d'),
-        forest: createPreset('Erdő', '#134E5E', '#71B280', '#000000', '#e8f5e9', '#a5d6a7', '#66bb6a'),
-        midnight: createPreset('Éjfél', '#232526', '#414345', '#000000', '#e0e0e0', '#9e9e9e', '#78909c'),
-        aurora: createPreset('Aurora', '#00467F', '#A5CC82', '#000000', '#e8f5e9', '#b2dfdb', '#4db6ac'),
-        fire: createPreset('Tűz', '#C33764', '#1D2671', '#000000', '#ffe0e0', '#ffb3b3', '#f48fb1'),
-        cyber: createPreset('Cyber', '#0F2027', '#2C5364', '#000000', '#00ff9f', '#00d4aa', '#00ffff')
-    };
-    const presetButtons = document.querySelectorAll('.theme-preset-btn');
-
-    const themeGradient = ({ bgColor1, bgColor2, bgColor3 }) =>
-        `linear-gradient(135deg, ${bgColor1} 0%, ${bgColor2} 50%, ${bgColor3} 100%)`;
-
-    function getSavedTheme() {
-        try {
-            return JSON.parse(localStorage.getItem('userTheme'));
-        } catch {
-            return null;
-        }
-    }
-
-    function markActivePreset(preset) {
-        presetButtons.forEach((button) => button.classList.toggle('active', button.dataset.theme === preset));
-    }
-
-    function loadThemeFromStorage() {
-        const theme = getSavedTheme();
-        if (theme?.bgColor1) applyTheme(theme);
-    }
-
-    function applyTheme(theme) {
-        Object.entries(THEME_FIELDS).forEach(([field, cssVariable]) => {
-            document.documentElement.style.setProperty(cssVariable, theme[field]);
-        });
-        document.body.classList.add('custom-theme');
-        document.body.style.background = themeGradient(theme);
-        document.body.style.backgroundAttachment = 'fixed';
-        markActivePreset(theme.preset);
-        fillThemeInputs(theme);
-        updateThemePreview(theme);
-    }
-
-    function fillThemeInputs(theme) {
-        Object.keys(THEME_FIELDS).forEach((field) => {
-            $(field).value = theme[field];
-            $(`${field}Text`).value = theme[field];
-        });
-    }
-
-    const readThemeInputs = () => Object.fromEntries(Object.keys(THEME_FIELDS).map((field) => [field, $(field).value]));
-
-    function updateThemePreview(theme) {
-        $('themePreviewBg').style.background = themeGradient(theme);
-        $('previewText').style.color = theme.textColor;
-        $('previewSecondary').style.color = theme.textSecondary;
-        $('previewAccent').style.color = theme.accentColor;
-    }
-
-    function saveTheme(theme, message) {
-        applyTheme(theme);
-        localStorage.setItem('userTheme', JSON.stringify(theme));
-        syncSettingsToCloud();
-        showSuccess(message);
-    }
-
-    presetButtons.forEach((button) => {
-        button.addEventListener('click', () => {
-            const preset = button.dataset.theme;
-            const theme = { ...PRESET_THEMES[preset], preset };
-            saveTheme(theme, `✨ Téma alkalmazva: ${theme.name}`);
-        });
-    });
-
-    Object.keys(THEME_FIELDS).forEach((field) => {
-        const colorInput = $(field);
-        const textInput = $(`${field}Text`);
-        colorInput.addEventListener('input', () => {
-            textInput.value = colorInput.value;
-            updateThemePreview(readThemeInputs());
-        });
-        textInput.addEventListener('input', () => {
-            if (!/^#[0-9a-f]{6}$/i.test(textInput.value)) return;
-            colorInput.value = textInput.value;
-            updateThemePreview(readThemeInputs());
-        });
-    });
-
-    $('applyCustomTheme').addEventListener('click', () => {
-        saveTheme({ ...readThemeInputs(), preset: null }, '✨ Egyéni téma alkalmazva!');
-    });
-
-    $('resetTheme').addEventListener('click', () => {
-        localStorage.removeItem('userTheme');
-        document.body.classList.remove('custom-theme');
-        document.body.style.background = '';
-        document.body.style.backgroundAttachment = '';
-        Object.values(THEME_FIELDS).forEach((cssVariable) =>
-            document.documentElement.style.removeProperty(cssVariable)
-        );
-        markActivePreset(null);
-        fillThemeInputs(PRESET_THEMES['dark-purple']);
-        updateThemePreview(PRESET_THEMES['dark-purple']);
-        syncSettingsToCloud();
-        showSuccess('🔄 Eredeti kinézet visszaállítva');
-    });
-
-    window.toggleThemeSection = function () {
-        const isOpen = $('themeContent').classList.toggle('active');
-        $('themeArrow').closest('.theme-accordion-header').classList.toggle('active', isOpen);
+        showSuccess('Köszönjük! Jó kóstolást!');
     };
 
     // ============================================================
@@ -4598,7 +4474,7 @@ document.addEventListener('DOMContentLoaded', () => {
         capturingAction = action;
         document.querySelectorAll('.hotkey-capture-btn').forEach((button) => {
             const isCapturing = button.dataset.action === action;
-            button.textContent = isCapturing ? '⌨️ Nyomj egy gombot...' : 'Módosítás';
+            button.textContent = isCapturing ? 'Nyomj egy gombot' : 'Módosítás';
             button.classList.toggle('capturing', isCapturing);
         });
     }
@@ -4616,13 +4492,18 @@ document.addEventListener('DOMContentLoaded', () => {
         const content = $('hotkeyContent');
         const isOpen = content.style.display === 'block';
         content.style.display = isOpen ? 'none' : 'block';
-        $('hotkeyArrow').textContent = isOpen ? '▼' : '▲';
+        $('hotkeyArrow').closest('button').setAttribute('aria-expanded', !isOpen);
     };
 
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
-            if (capturingAction) setCapturing(null);
-            if ($('tutorialModal').classList.contains('active')) closeTutorialModal();
+            if (capturingAction) return setCapturing(null);
+            // A legfelső ablak bezárása, ha van rajta X gomb
+            const openModals = document.querySelectorAll('.modal-overlay.active');
+            [...openModals].at(-1)?.querySelector('.dh > .icb')?.click();
+            closeFabMenu();
+            userView.classList.remove('menu-open');
+            adminView.classList.remove('menu-open');
             return;
         }
         const key = e.key.toLowerCase();
@@ -4643,6 +4524,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Vendégként, gépelés közben és böngésző-kombinációknál (pl. Ctrl+R) nem működnek
         if (guestView.style.display !== 'none' || e.ctrlKey || e.metaKey || e.altKey) return;
         if (document.activeElement?.closest('input, textarea, select, [contenteditable]')) return;
+        if (document.querySelector('.modal-overlay.active')) return; // nyitott ablak fölé ne nyíljon másik
 
         const action = Object.keys(HOTKEY_ACTIONS).find((id) => currentHotkeys[id] === key);
         if (!action) return;
@@ -4740,10 +4622,10 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => {
             if (format === 'json') {
                 exportAsJson(fileName);
-                showSuccess('JSON biztonsági mentés letöltve! 📥');
+                showSuccess('JSON biztonsági mentés letöltve!');
             } else {
                 exportAsExcel(fileName);
-                showSuccess('Excel biztonsági mentés letöltve! 📊');
+                showSuccess('Excel biztonsági mentés letöltve!');
             }
         }, 300);
     };
@@ -4900,19 +4782,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     window.addEventListener('appinstalled', () => {
         installContainer.style.display = 'none';
-        showSuccess('Az alkalmazás sikeresen telepítve! 🎉');
+        showSuccess('Az alkalmazás sikeresen telepítve!');
     });
 
     // ============================================================
     // ADMIN: HIBAJEGYEK ÉS MODERÁCIÓ
     // ============================================================
 
-    const TICKET_STATUSES = {
-        Új: { color: '#e74c3c', icon: '🔴' },
-        Folyamatban: { color: '#f39c12', icon: '⏳' },
-        Megoldva: { color: '#27ae60', icon: '✅' }
-    };
-    const UNKNOWN_STATUS = { color: '#3498db', icon: '🆕' };
+    const STATUS_COLORS = { Új: '#e0492f', Folyamatban: '#ffb81c', Megoldva: '#6aa329' };
+
     let allTickets = [];
     let ticketFilter = 'all';
 
@@ -4942,39 +4820,32 @@ document.addEventListener('DOMContentLoaded', () => {
             allTickets
                 .filter((ticket) => ticketFilter === 'all' || ticket.status === ticketFilter)
                 .map(ticketHtml)
-                .join('') || '<p class="no-results">Nincs megjeleníthető hibajegy. 🎉</p>';
+                .join('') || '<p class="no-results">Nincs megjeleníthető hibajegy.</p>';
     }
 
     function ticketHtml(ticket) {
-        const { color, icon } = TICKET_STATUSES[ticket.status] || UNKNOWN_STATUS;
         const email = escapeHtml(ticket.email);
         const replySubject = encodeURIComponent(`Válasz: ${ticket.subject}`);
         return `
-            <div class="ticket-card" style="border-left: 4px solid ${color};">
+            <article class="ticket-card">
                 <div class="ticket-header">
-                    <span class="ticket-id">#${ticket.originalIndex}</span>
-                    <span class="ticket-date">${escapeHtml(ticket.date)}</span>
-                    <div class="ticket-status-badge" style="background: ${color}20; color: ${color}; border: 1px solid ${color};">
-                        ${icon} ${escapeHtml(ticket.status)}
-                    </div>
+                    <span>#${ticket.originalIndex}</span>
+                    <span>${escapeHtml(ticket.date)}</span>
+                    <span class="status" style="--c: ${STATUS_COLORS[ticket.status] || '#6f82ff'}">${escapeHtml(ticket.status)}</span>
                 </div>
-                <div class="ticket-body">
-                    <h4 class="ticket-subject">${escapeHtml(ticket.subject)}</h4>
-                    <div class="ticket-sender">
-                        👤 <strong>${escapeHtml(ticket.name)}</strong> &lt;<a href="mailto:${email}" style="color:#aaa;">${email}</a>&gt;
-                    </div>
-                    <div class="ticket-message">${escapeHtml(ticket.message).replace(/\n/g, '<br>')}</div>
-                </div>
+                <h3>${escapeHtml(ticket.subject)}</h3>
+                <p><strong>${escapeHtml(ticket.name)}</strong> <a href="mailto:${email}">${email}</a></p>
+                <p>${escapeHtml(ticket.message).replace(/\n/g, '<br>')}</p>
                 <div class="ticket-actions">
-                    <select class="ticket-status-select" onchange="updateTicketStatus(${ticket.originalIndex}, this.value)">
-                        <option value="" disabled selected>Státusz módosítása...</option>
-                        <option value="Új">🔴 Vissza: Új</option>
-                        <option value="Folyamatban">⏳ Folyamatban</option>
-                        <option value="Megoldva">✅ Kész (Megoldva)</option>
+                    <select class="fld ticket-status-select" aria-label="Státusz módosítása" onchange="updateTicketStatus(${ticket.originalIndex}, this.value)">
+                        <option value="" disabled selected>Státusz módosítása</option>
+                        <option value="Új">Vissza: Új</option>
+                        <option value="Folyamatban">Folyamatban</option>
+                        <option value="Megoldva">Megoldva</option>
                     </select>
-                    <a href="mailto:${email}?subject=${replySubject}" class="ticket-reply-btn">✉️ Válasz</a>
+                    <a href="mailto:${email}?subject=${replySubject}" class="btn g sm">${SorUi.icon('mail')}Válasz</a>
                 </div>
-            </div>`;
+            </article>`;
     }
 
     window.updateTicketStatus = async function (originalIndex, newStatus) {
@@ -4996,7 +4867,7 @@ document.addEventListener('DOMContentLoaded', () => {
         list.innerHTML = '<div class="recap-spinner"></div>';
         try {
             const reports = await api('GET_MODERATION_TASKS');
-            list.innerHTML = reports.map(reportHtml).join('') || '<p class="no-results">Nincs nyitott jelentés. 🕊️</p>';
+            list.innerHTML = reports.map(reportHtml).join('') || '<p class="no-results">Nincs nyitott jelentés.</p>';
         } catch (error) {
             console.error('Hiba a jelentések betöltésekor:', error);
             list.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
@@ -5005,21 +4876,19 @@ document.addEventListener('DOMContentLoaded', () => {
     window.loadModerationTasks = loadModerationTasks;
 
     const reportHtml = (report) => `
-        <div class="ticket-card" id="report-card-${report.index}" style="border-left: 4px solid #e74c3c;">
+        <article class="ticket-card" id="report-card-${report.index}">
             <div class="ticket-header">
                 <span>${escapeHtml(report.date)}</span>
-                <span style="color: #e74c3c; font-weight:bold;">${escapeHtml(report.type)}</span>
+                <span class="status" style="--c: #e0492f">${escapeHtml(report.type)}</span>
             </div>
-            <div class="ticket-body">
-                <h4 style="color:white;">${escapeHtml(report.reportedUser)}</h4>
-                <p style="color:#aaa; font-style:italic;">"${escapeHtml(report.content)}"</p>
-                <p style="color:#f39c12; margin-top:5px;">Ok: <strong>${escapeHtml(report.reason)}</strong></p>
+            <h3>${escapeHtml(report.reportedUser)}</h3>
+            <p>${escapeHtml(report.content)}</p>
+            <p>Ok: <strong>${escapeHtml(report.reason)}</strong></p>
+            <div class="ticket-actions">
+                <button type="button" class="btn g sm" onclick="dismissReport(${report.index})">Elvetés</button>
+                <button type="button" class="btn danger sm" onclick="warnUser(${toJsArg(report.reportedUser)}, ${report.index})">Figyelmeztetés</button>
             </div>
-            <div class="ticket-actions" style="margin-top:10px; border-top:1px solid #444; padding-top:10px;">
-                <button class="delete-btn-mini" style="background:#555;" onclick="dismissReport(${report.index})">Elvetés</button>
-                <button class="delete-btn-mini" style="background:#e74c3c;" onclick="warnUser(${toJsArg(report.reportedUser)}, ${report.index})">⚠️ Figyelmeztetés</button>
-            </div>
-        </div>`;
+        </article>`;
 
     // Jelentés lezárása: a kártya elhalványul, siker esetén eltűnik
     async function resolveReport(reportIndex, action, payload) {
@@ -5029,7 +4898,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = await api(action, payload);
             card?.remove();
             if ($('moderationList').children.length === 0) {
-                $('moderationList').innerHTML = '<p class="no-results">Nincs több jelentés. 🕊️</p>';
+                $('moderationList').innerHTML = '<p class="no-results">Nincs több jelentés.</p>';
             }
             return result;
         } catch (error) {
@@ -5055,7 +4924,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (result) alert(result.message);
     };
 
-    // --- Rejtett admin belépés: 5 gyors kattintás a sörre ---
+    // --- Rejtett admin belépés: 5 gyors kattintás a nyitóoldal korsójára ---
     const closeAdminModal = () => closeModal('adminModal');
     let secretClicks = 0;
     let secretClickTimer;
@@ -5087,8 +4956,14 @@ document.addEventListener('DOMContentLoaded', () => {
         submitIdeaForm: handleIdeaSubmit
     }).forEach(([formId, handler]) => $(formId).addEventListener('submit', handler));
 
-    $('logoutBtn').addEventListener('click', switchToGuestView);
-    $('userLogoutBtn').addEventListener('click', switchToGuestView);
+    // A belépés azonnal megszűnik, a felület az átúszás közepén vált
+    function logOut() {
+        localStorage.removeItem('userToken');
+        localStorage.removeItem('userData');
+        SorUi.wipe(switchToGuestView);
+    }
+    $('logoutBtn').addEventListener('click', logOut);
+    $('userLogoutBtn').addEventListener('click', logOut);
     $('refreshBtn').addEventListener('click', loadAdminData);
     $('deleteUserBtn').addEventListener('click', openDeleteAccountModal);
     $('statsScopeFilter').addEventListener('change', updateMyStatistics);
@@ -5105,7 +4980,9 @@ document.addEventListener('DOMContentLoaded', () => {
     initAdminRecap();
     initAdminSearch();
     initAdminStatTabs();
+    SorUi.initTilt(document.body, '.brew');
+    ['Beer', 'Drink'].forEach((kind) => closeOnBackdropClick(`view${kind}Modal`, window[`closeView${kind}Modal`]));
 
     renderHotkeys();
-    loadThemeFromStorage();
+    localStorage.removeItem('userTheme'); // a régi színválasztó mentése már nem kell
 });
